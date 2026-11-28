@@ -1,0 +1,122 @@
+// Copyright 2026 cloudeng llc. All rights reserved.
+// Use of this source code is governed by the Apache-2.0
+// license that can be found in the LICENSE file.
+
+package webui_test
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"cloudeng.io/cmd/idu/cli/analyze"
+	"cloudeng.io/cmd/idu/cli/jwt"
+	cliwebui "cloudeng.io/cmd/idu/cli/webui"
+	"cloudeng.io/cmd/idu/iduconfig"
+	"cloudeng.io/cmd/idu/internal/cli"
+	"cloudeng.io/cmd/idu/internal/cli/clitest"
+	"cloudeng.io/cmdutil/keys"
+	"cloudeng.io/webapp/webauth/jwtutil"
+)
+
+func TestWebUIJWTAuth(t *testing.T) {
+	ctx := context.Background()
+	tmpDir, root := clitest.NewHardlinkTree(t)
+	cfg := clitest.WriteHardlinkConfig(t, tmpDir, root, iduconfig.HardlinkDedupSummaries)
+
+	env := cli.NewEnv()
+	env.Config = cfg
+	env.OpenProgress = io.Discard
+	if err := analyze.New(env, analyze.WithOutput(io.Discard)).Analyze(ctx, &analyze.Flags{}, []string{root}); err != nil {
+		t.Fatal(err)
+	}
+
+	privPath := filepath.Join(tmpDir, "priv.json")
+	pubPath := filepath.Join(tmpDir, "pub.json")
+	if err := jwt.New(env).Create(ctx, &jwt.CreateFlags{
+		User:           "alice",
+		ID:             "k1",
+		PrivateKeyFile: privPath,
+		PublicKeyFile:  pubPath,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	ks := keys.NewInMemoryKeyStore()
+	ctx = keys.ContextWithKeyStore(ctx, ks)
+	if err := cli.LoadKeyFiles(ctx, pubPath); err != nil {
+		t.Fatal(err)
+	}
+
+	signCtx := keys.ContextWithKeyStore(ctx, keys.NewInMemoryKeyStore())
+	if err := cli.LoadKeyFiles(signCtx, privPath); err != nil {
+		t.Fatal(err)
+	}
+
+	env.Config.WebUI = iduconfig.WebUIConfig{
+		JWTVerification: &iduconfig.JWTValidatorConfig{
+			JWTCookieValidatorConfig: jwtutil.JWTCookieValidatorConfig{
+				JWTCookieConfig: jwtutil.JWTCookieConfig{
+					Name:     "idu_auth",
+					Insecure: true,
+				},
+			},
+			VerificationKeys: []keys.KeySpec{{User: "alice", ID: "k1"}},
+		},
+	}
+
+	cmd := cliwebui.New(env)
+	handler, err := cmd.BuildHandlerForTest(ctx, &cliwebui.Flags{
+		VerifyJWT:   true,
+		OpenTimeout: time.Second,
+	}, "127.0.0.1:8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unauthenticated request should be rejected with 401.
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/v1/health", nil)
+	req.Host = "127.0.0.1:8080"
+	req.RemoteAddr = "127.0.0.1:12345"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without JWT cookie, got %d", rec.Code)
+	}
+
+	// Issue a signed JWT cookie using the private key.
+	signer, err := jwtutil.SignerForKey(signCtx, keys.KeySpec{User: "alice", ID: "k1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := jwtutil.NewJWTIssuer(signer,
+		jwtutil.WithSubject("alice"),
+		jwtutil.WithExpiration(time.Hour),
+		jwtutil.WithInsecureCookie("idu_auth", jwtutil.JWTCookieConfig{}.ScopeAndDuration),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issueReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/auth", nil)
+	issueRec := httptest.NewRecorder()
+	issuer.ServeHTTP(issueRec, issueReq)
+	cookies := issueRec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatalf("expected issued cookie, got none (status %d)", issueRec.Code)
+	}
+
+	// Authenticated request with JWT cookie should succeed.
+	authReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/v1/filesystems", nil)
+	authReq.Host = "127.0.0.1:8080"
+	authReq.RemoteAddr = "127.0.0.1:12345"
+	authReq.AddCookie(cookies[0])
+	authRec := httptest.NewRecorder()
+	handler.ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid JWT cookie, got %d: %s", authRec.Code, authRec.Body.String())
+	}
+}

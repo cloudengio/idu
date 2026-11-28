@@ -13,11 +13,13 @@ import (
 
 	"cloudeng.io/cmd/idu/cli/analyze"
 	"cloudeng.io/cmd/idu/cli/find"
+	"cloudeng.io/cmd/idu/cli/jwt"
 	"cloudeng.io/cmd/idu/cli/mcp"
 	"cloudeng.io/cmd/idu/cli/progress"
 	"cloudeng.io/cmd/idu/cli/reports"
 	"cloudeng.io/cmd/idu/cli/stats"
 	"cloudeng.io/cmd/idu/cli/tui"
+	"cloudeng.io/cmd/idu/cli/webui"
 	"cloudeng.io/cmd/idu/iduconfig"
 	"cloudeng.io/cmd/idu/internal/cli"
 	"cloudeng.io/cmdutil"
@@ -120,6 +122,17 @@ commands:
       summary: display the location of the database
       arguments:
         - '[<prefix>]'
+
+  - name: webui
+    summary: serve a read-only web UI and REST API for exploring the configured filesystems, secured with a JWT cookie.
+
+  - name: jwt
+    summary: manage Ed25519 signing keys and issue JWT authentication cookies for the web UI.
+    commands:
+      - name: create
+        summary: create a new Ed25519 key pair (private and public key JSON files).
+      - name: issue
+        summary: run a local HTTP server that issues a signed JWT authentication cookie.
 `
 
 type units int
@@ -194,6 +207,13 @@ func newCLI() *subcmd.CommandSetYAML {
 
 	fnd := find.New(env)
 	cmdSet.Set("find").MustRunner(squashErrors(fnd.Find), &find.Flags{})
+
+	webCmds := webui.New(env)
+	cmdSet.Set("webui").MustRunner(squashErrors(webCmds.Serve), &webui.Flags{})
+
+	jwtCmds := jwt.New(env)
+	cmdSet.Set("jwt", "create").MustRunner(squashErrors(jwtCmds.Create), &jwt.CreateFlags{})
+	cmdSet.Set("jwt", "issue").MustRunner(squashErrors(jwtCmds.Issue), &jwt.IssueFlags{})
 
 	cmdSet.Set("completions").MustRunner(
 		shells.Runner(cmdSet.CommandSet, nil),

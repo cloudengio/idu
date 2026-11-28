@@ -370,6 +370,9 @@ type T struct {
 	ConfigFiles Files                 `yaml:"filesystem_config_files,omitempty" doc:"other configuration files to search for and merge"`
 	Filesystems Filesystems           `yaml:"filesystems" doc:"the filesystem configurations to be analyzed, see Filesystem entries below"`
 	Logging     cmdutil.LoggingConfig `yaml:"logging,omitempty" doc:"logging configuration, it may be overridden by the --log-* command line flags"`
+	WebUI       WebUIConfig           `yaml:"webui,omitempty" doc:"web UI server configuration"`
+	JWTIssuer   JWTIssuerConfig       `yaml:"jwt_issuer,omitempty" doc:"JWT issuer configuration used by jwt issue"`
+	Keys        []string              `yaml:"keys,omitempty" doc:"paths to key files (keys.Info JSON/YAML or keystore files) loaded into the in-memory keystore"`
 }
 
 // UnmarshalYAML implements yaml.Unmarshaler so that YAML documents can be

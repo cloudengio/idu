@@ -18,6 +18,7 @@ import (
 	"cloudeng.io/cmd/idu/iduconfig"
 	"cloudeng.io/cmd/idu/internal/cli"
 	"cloudeng.io/cmdutil"
+	"cloudeng.io/cmdutil/keys"
 	"cloudeng.io/cmdutil/profiling"
 	"cloudeng.io/cmdutil/subcmd"
 )
@@ -43,6 +44,22 @@ func setDefaultPreHooks(cmdSet *subcmd.CommandSetYAML) {
 	cmdSet.Set("config", "show").MustSetPreHooks(configHook(false))
 	cmdSet.Set("expression-syntax").MustSetPreHooks()
 	cmdSet.Set("completions").MustSetPreHooks()
+	cmdSet.Set("jwt", "create").MustSetPreHooks()
+	withKeys := append(preHooks(configHook(true)), keysHook)
+	cmdSet.Set("jwt", "issue").MustSetPreHooks(withKeys...)
+	cmdSet.Set("webui").MustSetPreHooks(withKeys...)
+}
+
+func keysHook(ctx context.Context) (context.Context, string, subcmd.PostHook, error) {
+	const id = "keys"
+	ks := keys.NewInMemoryKeyStore()
+	ctx = keys.ContextWithKeyStore(ctx, ks)
+	if len(env.Config.Keys) > 0 {
+		if err := cli.LoadKeyFiles(ctx, env.Config.Keys...); err != nil {
+			return ctx, id, noopPostHook(id), err
+		}
+	}
+	return ctx, id, noopPostHook(id), nil
 }
 
 // preHooks returns config followed by the pre-hooks used by every command
