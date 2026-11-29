@@ -5,7 +5,9 @@
 package jwt
 
 import (
+	"context"
 	"io"
+	"net/http"
 
 	"cloudeng.io/cmd/idu/internal/cli"
 )
@@ -13,4 +15,9 @@ import (
 // NewForTest returns Commands writing stdout to w.
 func NewForTest(env *cli.Env, w io.Writer) *Commands {
 	return &Commands{env: env, stdout: w}
+}
+
+// OneShotHandlerForTest exposes oneShotHandler.
+func OneShotHandlerForTest(next http.Handler, cancel context.CancelFunc) http.Handler {
+	return oneShotHandler(next, cancel)
 }

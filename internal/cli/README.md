@@ -92,6 +92,15 @@ func FmtKiBytes(size int64) string
 ```
 FmtKiBytes formats size in KiB.
 
+### Func LoadKeyFiles
+```go
+func LoadKeyFiles(ctx context.Context, paths ...string) error
+```
+LoadKeyFiles reads each non-empty path (supporting comma-separated entries)
+into the InMemoryKeyStore in ctx. Each file may contain either a single
+keys.Info (JSON or YAML, as written by `idu jwt create`) or a keystore
+document (YAML or JSON).
+
 ### Func LogsToFileFor
 ```go
 func LogsToFileFor(ctx context.Context, global cmdutil.LoggingConfig, perFS *cmdutil.LoggingConfig) bool

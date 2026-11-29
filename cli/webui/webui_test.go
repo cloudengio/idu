@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,5 +119,8 @@ func TestWebUIJWTAuth(t *testing.T) {
 	handler.ServeHTTP(authRec, authReq)
 	if authRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 with valid JWT cookie, got %d: %s", authRec.Code, authRec.Body.String())
+	}
+	if csp := authRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Errorf("unexpected Content-Security-Policy: %q", csp)
 	}
 }

@@ -141,3 +141,63 @@ func waitForAnalyzeDone(t *testing.T, h http.Handler) webui.AnalyzeStatus {
 	t.Fatalf("timed out waiting for analyze completion; last status: %+v", st)
 	return st
 }
+
+func TestAnalyzeStartErrors(t *testing.T) {
+	cfg, _ := analyzedConfig(t)
+	ran := false
+	srv := webui.NewServer(cfg,
+		webui.WithOpenOptions(defaultdb.OpenOptions()...),
+		webui.WithAnalyzer(func(context.Context, iduconfig.Filesystem, analyze.Progress, io.Writer, bool) error {
+			ran = true
+			return nil
+		}),
+	)
+	h := srv.Handler()
+
+	// A malformed body must not start an analysis.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/analyze/start", strings.NewReader(`{"force": tru`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for a malformed body, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// An unknown filesystem is a bad request.
+	if rec := postJSON(t, h, "/api/v1/analyze/start", map[string]any{"fs": "nonesuch"}); rec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for an unknown filesystem, got %d: %s", rec.Code, rec.Body.String())
+	}
+	srv.Close()
+	if ran {
+		t.Errorf("an analysis was started")
+	}
+}
+
+func TestServerClose(t *testing.T) {
+	cfg, _ := analyzedConfig(t)
+	started := make(chan struct{})
+	finished := false
+	srv := webui.NewServer(cfg,
+		webui.WithOpenOptions(defaultdb.OpenOptions()...),
+		webui.WithAnalyzer(func(ctx context.Context, _ iduconfig.Filesystem, _ analyze.Progress, _ io.Writer, _ bool) error {
+			close(started)
+			<-ctx.Done()
+			time.Sleep(50 * time.Millisecond) // simulate closing the database.
+			finished = true
+			return ctx.Err()
+		}),
+	)
+	h := srv.Handler()
+	if rec := postJSON(t, h, "/api/v1/analyze/start", nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 on start, got %d: %s", rec.Code, rec.Body.String())
+	}
+	<-started
+
+	// Close cancels the analysis and waits for it to finish.
+	srv.Close()
+	if !finished {
+		t.Errorf("Close returned before the analysis finished")
+	}
+	if rec := postJSON(t, h, "/api/v1/analyze/start", nil); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected 503 after Close, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

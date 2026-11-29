@@ -40,32 +40,73 @@ function showBanner(msg) {
   b.textContent = msg;
 }
 
-async function apiGet(path, params = {}) {
+// Loading indicators. Every API request that is not marked quiet counts
+// towards the global busy indicator in the header and the progress cursor;
+// withBusy additionally marks the pane being refreshed so that it shows a
+// spinner overlay. Both are delayed in CSS so fast requests don't flicker.
+let pendingRequests = 0;
+
+function busyStart() {
+  pendingRequests++;
+  el("busy-indicator").hidden = false;
+  document.body.classList.add("busy");
+}
+
+function busyEnd() {
+  pendingRequests = Math.max(0, pendingRequests - 1);
+  if (pendingRequests === 0) {
+    el("busy-indicator").hidden = true;
+    document.body.classList.remove("busy");
+  }
+}
+
+async function withBusy(paneId, fn) {
+  const pane = el(paneId);
+  const count = Number(pane.dataset.busy || 0) + 1;
+  pane.dataset.busy = String(count);
+  pane.classList.add("is-loading");
+  pane.setAttribute("aria-busy", "true");
+  try {
+    return await fn();
+  } finally {
+    const left = Number(pane.dataset.busy || 1) - 1;
+    pane.dataset.busy = String(left);
+    if (left <= 0) {
+      pane.classList.remove("is-loading");
+      pane.removeAttribute("aria-busy");
+    }
+  }
+}
+
+async function apiFetch(url, init, quiet) {
+  if (!quiet) busyStart();
+  try {
+    const res = await fetch(url, { credentials: "same-origin", ...init });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return data;
+  } finally {
+    if (!quiet) busyEnd();
+  }
+}
+
+async function apiGet(path, params = {}, { quiet = false } = {}) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && v !== "") qs.set(k, v);
   }
   const url = `/api/v1${path}${qs.toString() ? "?" + qs.toString() : ""}`;
-  const res = await fetch(url, { credentials: "same-origin" });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
-  }
-  return data;
+  return apiFetch(url, {}, quiet);
 }
 
 async function apiPost(path, body = {}) {
-  const res = await fetch(`/api/v1${path}`, {
+  return apiFetch(`/api/v1${path}`, {
     method: "POST",
-    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
-  }
-  return data;
+  }, false);
 }
 
 function baseName(fullPath, parentPath, sep) {
@@ -92,7 +133,8 @@ function ensureTreeNode(path, name, storageBytes = null) {
 async function loadChildrenForNode(path) {
   const node = state.treeNodes.get(path);
   if (!node || node.loaded) return;
-  const data = await apiGet("/children", { fs: state.fs, prefix: path, metric: "storage-bytes", n: 200 });
+  const data = await withBusy("tree-pane", () =>
+    apiGet("/children", { fs: state.fs, prefix: path, metric: "storage-bytes", n: 200 }));
   node.loaded = true;
   node.children = (data.children || []).map((c) => {
     const tot = c.recursive || c.direct;
@@ -217,7 +259,7 @@ async function loadSummary() {
   const analyzed = fsInfo && fsInfo.last_analyzed ? `Analyzed: ${new Date(fsInfo.last_analyzed).toLocaleString()}` : "Not analyzed";
   el("summary-analyzed").textContent = analyzed;
 
-  const usage = await apiGet("/usage", { fs: state.fs, prefix: state.prefix });
+  const usage = await withBusy("summary-pane", () => apiGet("/usage", { fs: state.fs, prefix: state.prefix }));
   if (usage.note) showBanner(usage.note);
 
   const node = state.treeNodes.get(state.prefix);
@@ -231,13 +273,16 @@ async function loadSummary() {
     : `<div class="summary-block"><h3>Subtree</h3><p class="meta">Subtree totals unavailable; run Analyze.</p></div>`;
   const directHTML = renderTotalsBlock("This directory's own files", usage.direct);
 
-  el("summary-body").innerHTML = `
-    <p class="summary-path">${usage.path}</p>
+  // The path is a file system name and so must never be interpreted as HTML.
+  const body = el("summary-body");
+  body.innerHTML = `
+    <p class="summary-path"></p>
     <div class="summary-sections">
       ${subtreeHTML}
       ${directHTML}
     </div>
   `;
+  body.querySelector(".summary-path").textContent = usage.path;
 }
 
 const topnConfig = {
@@ -259,7 +304,8 @@ async function loadTopN() {
   detailCol.hidden = !cfg.detailCol;
   if (cfg.detailCol) detailCol.textContent = cfg.detailCol;
 
-  const data = await apiGet("/top", { fs: state.fs, prefix: state.prefix, by: cfg.by, metric: cfg.metric, n: 50 });
+  const data = await withBusy("topn-pane", () =>
+    apiGet("/top", { fs: state.fs, prefix: state.prefix, by: cfg.by, metric: cfg.metric, n: 50 }));
   el("topn-meta").textContent = data.source ? `${data.source} (${data.exact ? "exact" : "approximate"})` : "";
 
   const tbody = el("topn-body");
@@ -307,7 +353,7 @@ async function loadTopN() {
 
 async function loadErrors() {
   el("errors-title").textContent = `Errors beneath ${state.prefix || state.root}`;
-  const data = await apiGet("/errors", { fs: state.fs, prefix: state.prefix, n: 100 });
+  const data = await withBusy("errors-pane", () => apiGet("/errors", { fs: state.fs, prefix: state.prefix, n: 100 }));
   const tbody = el("errors-body");
   tbody.innerHTML = "";
   if (!data.errors || data.errors.length === 0) {
@@ -499,7 +545,9 @@ function renderAnalyze(st) {
 }
 
 async function pollAnalyzeStatus() {
-  const st = await apiGet("/analyze/status");
+  // Status is polled every second while analyzing, so it doesn't count
+  // towards the busy indicator.
+  const st = await apiGet("/analyze/status", {}, { quiet: true });
   renderAnalyze(st);
   if (state.wasRunning && !st.running) {
     state.wasRunning = false;
@@ -560,7 +608,7 @@ async function initFilesystemTree() {
 
 async function init() {
   try {
-    const data = await apiGet("/filesystems");
+    const data = await withBusy("tree-pane", () => apiGet("/filesystems"));
     state.filesystems = data.filesystems || [];
     const sel = el("fs-select");
     sel.innerHTML = "";
@@ -579,10 +627,22 @@ async function init() {
       state.root = selected.location;
       state.prefix = selected.location;
       await initFilesystemTree();
+    } else {
+      clearPlaceholders("No filesystems configured.");
     }
   } catch (err) {
+    clearPlaceholders("Failed to load.");
     showBanner(err.message);
   }
+}
+
+// clearPlaceholders replaces any initial "Loading…" placeholders that were
+// never replaced by real content, so a failed load doesn't spin forever.
+function clearPlaceholders(msg) {
+  document.querySelectorAll(".loading-placeholder").forEach((p) => {
+    p.className = "meta";
+    p.textContent = msg;
+  });
 }
 
 el("fs-select").addEventListener("change", async (e) => {

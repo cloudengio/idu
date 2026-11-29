@@ -499,6 +499,9 @@ func (t *T) SetDefaults() {
 // Validate validates the configuration and initializes derived state such as
 // the disk usage calculator for each prefix.
 func (t *T) Validate() error {
+	if err := t.WebUI.Validate(); err != nil {
+		return err
+	}
 	seenNames := map[string]int{}
 	for i, f := range t.Filesystems {
 		p := f.Config()

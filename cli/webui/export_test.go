@@ -11,5 +11,6 @@ import (
 
 // BuildHandlerForTest exposes buildHandler for integration tests.
 func (c *Commands) BuildHandlerForTest(ctx context.Context, fl *Flags, addr string) (http.Handler, error) {
-	return c.buildHandler(ctx, c.env.Config, fl, addr)
+	_, h, err := c.buildHandler(ctx, c.env.Config, fl, addr)
+	return h, err
 }

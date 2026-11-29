@@ -110,6 +110,22 @@ func TestWebUIAPITopAndErrors(t *testing.T) {
 	}
 }
 
+func TestWebUIAPIBadRequests(t *testing.T) {
+	cfg, root := analyzedConfig(t)
+	h := webui.NewServer(cfg, webui.WithOpenOptions(defaultdb.OpenOptions()...)).Handler()
+	for _, path := range []string{
+		"/api/v1/usage?fs=nonesuch",
+		"/api/v1/usage?prefix=/not/within/any/configured/filesystem",
+		"/api/v1/top?by=user&user=root&prefix=" + root,
+		"/api/v1/top?by=nonesuch&prefix=" + root,
+		"/api/v1/children?metric=nonesuch&prefix=" + root,
+	} {
+		if rec := getJSON(t, h, path, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("%v: expected 400, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestWebUISPA(t *testing.T) {
 	srv := webui.NewServer(iduconfig.T{})
 	h := srv.Handler()

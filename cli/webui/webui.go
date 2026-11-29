@@ -8,7 +8,6 @@ package webui
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,6 +23,7 @@ import (
 	"cloudeng.io/cmd/idu/webui"
 	"cloudeng.io/cmdutil/keys"
 	"cloudeng.io/logging/ctxlog"
+	"cloudeng.io/webapp"
 	"cloudeng.io/webapp/webassets"
 	"cloudeng.io/webapp/webauth/jwtutil"
 	"cloudeng.io/webapp/websec"
@@ -64,10 +64,16 @@ func (c *Commands) Serve(ctx context.Context, values any, _ []string) error {
 	}
 
 	addr := cmp.Or(fl.Address, cfg.WebUI.ListenAddress, "127.0.0.1:8080")
-	handler, err := c.buildHandler(ctx, cfg, fl, addr)
+	if !isLoopbackAddress(addr) {
+		ctxlog.Warn(ctx, "the web UI only accepts requests from loopback addresses", "address", addr)
+	}
+	uiSrv, handler, err := c.buildHandler(ctx, cfg, fl, addr)
 	if err != nil {
 		return err
 	}
+	// Wait for any analysis started from the web UI to finish, and close
+	// its database, before returning.
+	defer uiSrv.Close()
 
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
@@ -80,33 +86,37 @@ func (c *Commands) Serve(ctx context.Context, values any, _ []string) error {
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.Serve(ln)
-	}()
-
-	select {
-	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-		err := <-errCh
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	}
+	return webapp.ServeWithShutdown(ctx, ln, srv, 2*time.Second)
 }
 
-func (c *Commands) buildHandler(ctx context.Context, cfg iduconfig.T, fl *Flags, addr string) (http.Handler, error) {
+// isLoopbackAddress reports whether addr's host is a loopback address or
+// localhost.
+func isLoopbackAddress(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// securityHeaders are the response headers set for all responses, they
+// extend websec's defaults with a content security policy that prevents
+// the execution of any script other than the UI's own.
+var securityHeaders = map[string]string{
+	"X-Frame-Options":              "DENY",
+	"X-Content-Type-Options":       "nosniff",
+	"Content-Security-Policy":      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+	"Cross-Origin-Resource-Policy": "same-origin",
+	"Cross-Origin-Opener-Policy":   "same-origin",
+	"Cache-Control":                "no-store",
+}
+
+func (c *Commands) buildHandler(ctx context.Context, cfg iduconfig.T, fl *Flags, addr string) (*webui.Server, http.Handler, error) {
 	logger := ctxlog.Logger(ctx)
 	assetOpts := cfg.WebUI.Reload.Options()
 	if fl.ReloadDir != "" {
@@ -131,24 +141,25 @@ func (c *Commands) buildHandler(ctx context.Context, cfg iduconfig.T, fl *Flags,
 	secOpts := []websec.Option{
 		websec.WithLogger(logger),
 		websec.WithAllowedHosts("127.0.0.1", "localhost", "::1", host),
+		websec.WithCustomResponseHeaders(securityHeaders),
 	}
 
 	if fl.VerifyJWT {
 		if cfg.WebUI.JWTVerification == nil {
-			return nil, fmt.Errorf("webui.jwt_verification must be configured when --verify-jwt is enabled")
+			return nil, nil, fmt.Errorf("webui.jwt_verification must be configured when --verify-jwt is enabled")
 		}
 		pubKeys, err := keys.KeyInfosFromContext(ctx, cfg.WebUI.JWTVerification.VerificationKeys...)
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve verification keys: %w", err)
+			return nil, nil, fmt.Errorf("failed to resolve verification keys: %w", err)
 		}
 		validator, err := jwtutil.ValidatorForKeys(ctx, pubKeys...)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create JWT validator: %w", err)
+			return nil, nil, fmt.Errorf("failed to create JWT validator: %w", err)
 		}
 		secOpts = append(secOpts, websec.WithJWTCookie(cfg.WebUI.JWTVerification.Name, validator))
 	}
 
-	return websec.NewLocalHost(srv.Handler(), secOpts...), nil
+	return srv, websec.NewLocalHost(srv.Handler(), secOpts...), nil
 }
 
 func (c *Commands) analyzer() webui.AnalyzeRunner {

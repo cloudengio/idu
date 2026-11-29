@@ -10,6 +10,7 @@ import (
 	"cloudeng.io/cmdutil/keys"
 	"cloudeng.io/webapp/webassets"
 	"cloudeng.io/webapp/webauth/jwtutil"
+	"gopkg.in/yaml.v3"
 )
 
 // JWTIssuerConfig configures the JWT cookie issuer used by `idu jwt issue`.
@@ -89,6 +90,68 @@ func (c WebUIConfig) Validate() error {
 	if c.JWTVerification != nil {
 		if err := c.JWTVerification.Validate(); err != nil {
 			return fmt.Errorf("webui.jwt_verification: %w", err)
+		}
+	}
+	return nil
+}
+
+var (
+	jwtCookieYAMLFields    = structYAMLFields(jwtutil.JWTCookieConfig{})
+	jwtIssuerYAMLFields    = structYAMLFields(JWTIssuerConfig{})
+	jwtValidatorYAMLFields = structYAMLFields(JWTValidatorConfig{})
+	webUIYAMLFields        = structYAMLFields(WebUIConfig{})
+	webAssetsYAMLFields    = structYAMLFields(webassets.Config{})
+)
+
+// UnmarshalYAML implements yaml.Unmarshaler, rejecting unknown keys,
+// including those of the cookie section.
+func (c *JWTIssuerConfig) UnmarshalYAML(node *yaml.Node) error {
+	if err := validateSectionKeys(node, jwtIssuerYAMLFields, "iduconfig.JWTIssuerConfig",
+		"cookie", jwtCookieYAMLFields, "jwtutil.JWTCookieConfig"); err != nil {
+		return err
+	}
+	type raw JWTIssuerConfig
+	return node.Decode((*raw)(c))
+}
+
+// UnmarshalYAML implements yaml.Unmarshaler, rejecting unknown keys,
+// including those of the cookie section.
+func (c *JWTValidatorConfig) UnmarshalYAML(node *yaml.Node) error {
+	if err := validateSectionKeys(node, jwtValidatorYAMLFields, "iduconfig.JWTValidatorConfig",
+		"cookie", jwtCookieYAMLFields, "jwtutil.JWTCookieConfig"); err != nil {
+		return err
+	}
+	type raw JWTValidatorConfig
+	return node.Decode((*raw)(c))
+}
+
+// UnmarshalYAML implements yaml.Unmarshaler, rejecting unknown keys,
+// including those of the reload section; the keys of jwt_verification
+// are checked by JWTValidatorConfig.UnmarshalYAML.
+func (c *WebUIConfig) UnmarshalYAML(node *yaml.Node) error {
+	if err := validateSectionKeys(node, webUIYAMLFields, "iduconfig.WebUIConfig",
+		"reload", webAssetsYAMLFields, "webassets.Config"); err != nil {
+		return err
+	}
+	type raw WebUIConfig
+	return node.Decode((*raw)(c))
+}
+
+// validateSectionKeys checks the keys of node, and those of its nested
+// mapping called section, if any.
+func validateSectionKeys(node *yaml.Node, allowed map[string]bool, typeName, section string, sectionAllowed map[string]bool, sectionType string) error {
+	if err := validateMappingKeys(node, allowed, typeName); err != nil {
+		return err
+	}
+	for node.Kind == yaml.AliasNode && node.Alias != nil {
+		node = node.Alias
+	}
+	if node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == section {
+			return validateMappingKeys(node.Content[i+1], sectionAllowed, sectionType)
 		}
 	}
 	return nil

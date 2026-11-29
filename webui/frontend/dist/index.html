@@ -12,6 +12,9 @@
     <div class="brand">
       <h1>idu</h1>
       <span class="subtitle">Disk Usage Explorer</span>
+      <span id="busy-indicator" class="busy-indicator" role="status" aria-live="polite" hidden>
+        <span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading…</span>
+      </span>
     </div>
     <nav class="page-tabs" role="tablist" aria-label="Pages">
       <button class="page-tab active" role="tab" aria-selected="true" data-page="view">View</button>
@@ -33,25 +36,27 @@
 
     <section id="page-view" class="page">
       <div class="view-upper">
-        <section class="pane card" aria-label="Directory tree">
+        <section id="tree-pane" class="pane card" aria-label="Directory tree">
           <div class="pane-header">
             <h2 id="tree-title">/</h2>
           </div>
-          <div id="tree-container" class="tree-container" role="tree" aria-labelledby="tree-title"></div>
+          <div id="tree-container" class="tree-container" role="tree" aria-labelledby="tree-title">
+            <p class="loading-placeholder"><span class="spinner" aria-hidden="true"></span>Loading…</p>
+          </div>
         </section>
 
-        <section class="pane card" aria-label="Summary">
+        <section id="summary-pane" class="pane card" aria-label="Summary">
           <div class="pane-header">
             <h2>Summary</h2>
             <span id="summary-analyzed" class="meta"></span>
           </div>
           <div id="summary-body" class="summary-body">
-            <p class="meta">Select a directory to view its summary.</p>
+            <p class="loading-placeholder"><span class="spinner" aria-hidden="true"></span>Loading…</p>
           </div>
         </section>
       </div>
 
-      <section class="card topn-pane" aria-label="Top-N">
+      <section id="topn-pane" class="card topn-pane" aria-label="Top-N">
         <div class="pane-header">
           <h2 id="topn-title">Top-N</h2>
           <span id="topn-meta" class="meta"></span>
@@ -82,7 +87,7 @@
     </section>
 
     <section id="page-errors" class="page" hidden>
-      <div class="card">
+      <div id="errors-pane" class="card">
         <div class="pane-header">
           <h2 id="errors-title">Errors</h2>
         </div>

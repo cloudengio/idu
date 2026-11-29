@@ -8,9 +8,11 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,6 +101,23 @@ func TestJWTIssue(t *testing.T) {
 	}()
 
 	url := waitForURL(t, &out, errCh)
+
+	// A request with an unexpected Host header, as used by DNS rebinding,
+	// is rejected and does not use up the one-shot token.
+	rebind, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebind.Host = "attacker.example"
+	if resp, err := http.DefaultClient.Do(rebind); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode < 400 || len(resp.Cookies()) > 0 {
+			t.Fatalf("expected the request to be denied, got %v %v", resp.Status, resp.Cookies())
+		}
+	}
+
 	resp, err := http.Get(url) //nolint:gosec,noctx
 	if err != nil {
 		t.Fatalf("GET %s failed: %v", url, err)
@@ -154,4 +173,37 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func TestOneShotHandler(t *testing.T) {
+	var issued atomic.Int64
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		issued.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	var cancels atomic.Int64
+	h := jwt.OneShotHandlerForTest(next, func() { cancels.Add(1) })
+
+	var wg sync.WaitGroup
+	codes := make([]int, 10)
+	for i := range codes {
+		wg.Go(func() {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/auth", nil))
+			codes[i] = rec.Code
+		})
+	}
+	wg.Wait()
+	ok, gone := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusOK:
+			ok++
+		case http.StatusGone:
+			gone++
+		}
+	}
+	if ok != 1 || gone != len(codes)-1 || issued.Load() != 1 || cancels.Load() != 1 {
+		t.Errorf("ok %v, gone %v, issued %v, cancels %v", ok, gone, issued.Load(), cancels.Load())
+	}
 }

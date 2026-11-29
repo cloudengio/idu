@@ -327,6 +327,9 @@ func (s *Server) runQuery(ctx context.Context, fsName, prefix string, q query.Qu
 
 func (s *Server) buildTopQuery(by string, metric stats.Metric, user, group string, n int) (query.Query, error) {
 	q := query.Query{Scope: query.Subtree, Limit: n}
+	if (user != "" || group != "") && by != "prefix" {
+		return query.Query{}, fmt.Errorf("user and group may only be specified with by=prefix, not by=%v", by)
+	}
 	switch by {
 	case "subtree":
 		q.Table = query.Prefixes
@@ -379,11 +382,7 @@ func parseMetric(name string) (stats.Metric, error) {
 	if name == "" {
 		return stats.MetricStorageBytes, nil
 	}
-	m, err := stats.ParseMetric(strings.ReplaceAll(name, "_", "-"))
-	if err != nil {
-		return 0, fmt.Errorf("%w", err)
-	}
-	return m, nil
+	return stats.ParseMetric(strings.ReplaceAll(name, "_", "-"))
 }
 
 func parseLimit(raw string) int {
@@ -401,7 +400,7 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	if errors.Is(err, ErrLocked) {
 		status = http.StatusServiceUnavailable
-	} else if errors.Is(err, iduconfig.ErrFilesystemNameRequired) || strings.Contains(err.Error(), "no filesystem") || strings.Contains(err.Error(), "not within any") {
+	} else if errors.Is(err, iduconfig.ErrFilesystemNameRequired) || errors.Is(err, ErrUnknownFilesystem) {
 		status = http.StatusBadRequest
 	}
 	writeError(w, status, err.Error())

@@ -9,13 +9,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/user"
+	"sync"
 	"time"
 
 	"cloudeng.io/cmd/idu/internal/cli"
@@ -24,6 +24,7 @@ import (
 	"cloudeng.io/logging/ctxlog"
 	"cloudeng.io/webapp"
 	"cloudeng.io/webapp/webauth/jwtutil"
+	"cloudeng.io/webapp/websec"
 )
 
 // CreateFlags are the flags for `idu jwt create`.
@@ -143,10 +144,18 @@ func (c *Commands) Issue(ctx context.Context, values any, _ []string) error {
 		mux.Handle(urlPath, issuerHandler)
 	}
 
+	host, _, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		return fmt.Errorf("failed to determine the host of %v: %w", ln.Addr(), err)
+	}
+	// The issuer hands out signed tokens and so is protected in the same
+	// way as the web UI: only loopback clients and expected Host headers
+	// are accepted, and cross-site requests are blocked.
 	srv := &http.Server{
-		Handler:           mux,
+		Handler: websec.NewLocalHost(mux,
+			websec.WithLogger(ctxlog.Logger(ctx)),
+			websec.WithAllowedHosts("127.0.0.1", "localhost", "::1", host)),
 		ReadHeaderTimeout: 10 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return serveCtx },
 	}
 
 	url := fmt.Sprintf("http://%s%s", ln.Addr().String(), urlPath)
@@ -157,31 +166,7 @@ func (c *Commands) Issue(ctx context.Context, values any, _ []string) error {
 		}
 	}
 
-	return serveUntilDone(serveCtx, ln, srv)
-}
-
-func serveUntilDone(ctx context.Context, ln net.Listener, srv *http.Server) error {
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.Serve(ln)
-	}()
-
-	select {
-	case <-ctx.Done():
-		shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer shutCancel()
-		_ = srv.Shutdown(shutCtx)
-		err := <-errCh
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	}
+	return webapp.ServeWithShutdown(serveCtx, ln, srv, 2*time.Second)
 }
 
 func resolveSubject(explicit string) (string, error) {
@@ -216,11 +201,23 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// oneShotHandler issues a single token: once a token has been issued,
+// cancel is called to shut down the server, and any other requests,
+// including concurrent ones, are rejected.
 func oneShotHandler(next http.Handler, cancel context.CancelFunc) http.Handler {
+	var mu sync.Mutex
+	issued := false
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if issued {
+			http.Error(w, "a token has already been issued", http.StatusGone)
+			return
+		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		if rec.status >= 200 && rec.status < 400 {
+			issued = true
 			if fl, ok := w.(http.Flusher); ok {
 				fl.Flush()
 			}

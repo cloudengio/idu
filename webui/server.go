@@ -32,6 +32,10 @@ const BasePath = "/api/v1"
 // DefaultOpenTimeout is the default time a request waits for a locked database.
 const DefaultOpenTimeout = 5 * time.Second
 
+// ErrUnknownFilesystem is returned when a request names, or refers to a
+// prefix within, a filesystem that is not configured.
+var ErrUnknownFilesystem = errors.New("unknown filesystem")
+
 // ErrLocked is returned when a database cannot be opened within the open timeout.
 var ErrLocked = errors.New("the database is locked, probably because an analysis is running: try again later")
 
@@ -97,9 +101,11 @@ type Server struct {
 	opts    options
 	assets  fs.FS
 	mu      sync.Mutex
-	dbLocks map[string]*sync.Mutex
+	dbLocks map[string]dbLock
 	names   *usernames.IDManager
-	analyze analyzeState
+
+	analyze   analyzeState
+	analyzeWG sync.WaitGroup
 }
 
 // NewServer constructs a Server for cfg.
@@ -111,7 +117,7 @@ func NewServer(cfg iduconfig.T, opts ...Option) *Server {
 			openOptions: []idudb.OpenOption{idudb.WithOpenProgress(io.Discard)},
 			logger:      slog.Default(),
 		},
-		dbLocks: map[string]*sync.Mutex{},
+		dbLocks: map[string]dbLock{},
 		names:   &usernames.Manager,
 	}
 	for _, fn := range opts {
@@ -140,34 +146,53 @@ func (s *Server) APIHandler() http.Handler {
 	return mux
 }
 
-func (s *Server) dbLock(f iduconfig.Filesystem) *sync.Mutex {
+// dbLock serializes access to a database; unlike a sync.Mutex, waiting
+// for it can be abandoned when a request's context is done.
+type dbLock chan struct{}
+
+func (s *Server) dbLock(f iduconfig.Filesystem) dbLock {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := f.Config().Database
 	l, ok := s.dbLocks[key]
 	if !ok {
-		l = &sync.Mutex{}
+		l = make(dbLock, 1)
 		s.dbLocks[key] = l
 	}
 	return l
 }
 
+// withDB opens the database for f and calls fn with it. The open timeout
+// covers both waiting for other requests that are using the database and
+// waiting for an analysis, which holds the database's lock, to finish.
 func (s *Server) withDB(ctx context.Context, f iduconfig.Filesystem, fn func(db idudb.Reader, sr *summary.Reader) error) error {
-	l := s.dbLock(f)
-	l.Lock()
-	defer l.Unlock()
-	cfg := f.Config()
 	openCtx, cancel := context.WithTimeout(ctx, s.opts.openTimeout)
 	defer cancel()
+	l := s.dbLock(f)
+	select {
+	case l <- struct{}{}:
+		defer func() { <-l }()
+	case <-openCtx.Done():
+		return s.openError(ctx, openCtx, f, openCtx.Err())
+	}
+	cfg := f.Config()
 	db, err := idudb.Open(openCtx, cfg, s.opts.openOptions...)
 	if err != nil {
-		if ctx.Err() == nil && errors.Is(openCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("%v: %w", iduconfig.Label(f), ErrLocked)
-		}
-		return fmt.Errorf("failed to open the database for %v: %w", iduconfig.Label(f), err)
+		return s.openError(ctx, openCtx, f, err)
 	}
-	defer db.Close(context.WithoutCancel(ctx))
+	defer func() {
+		if err := db.Close(context.WithoutCancel(ctx)); err != nil {
+			s.opts.logger.Warn("failed to close database", "fs", iduconfig.Label(f), "error", err)
+		}
+	}()
 	return fn(db, summary.New(db, cfg))
+}
+
+func (s *Server) openError(ctx, openCtx context.Context, f iduconfig.Filesystem, err error) error {
+	if ctx.Err() == nil && errors.Is(openCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%v: %w", iduconfig.Label(f), ErrLocked)
+	}
+	return fmt.Errorf("failed to open the database for %v: %w", iduconfig.Label(f), err)
 }
 
 func (s *Server) lookup(fsName, prefix string) (iduconfig.Filesystem, string, error) {
@@ -188,13 +213,13 @@ func (s *Server) selectFS(fsName, prefix string) (iduconfig.Filesystem, error) {
 				return f, nil
 			}
 		}
-		return nil, fmt.Errorf("no filesystem named or rooted at %q is configured; configured: %s", fsName, s.labels())
+		return nil, fmt.Errorf("%w: no filesystem named or rooted at %q is configured; configured: %s", ErrUnknownFilesystem, fsName, s.labels())
 	}
 	if isAbs(prefix) {
 		if r, ok := s.cfg.ForPrefix(prefix); ok {
 			return r, nil
 		}
-		return nil, fmt.Errorf("%v is not within any configured filesystem: %s", prefix, s.labels())
+		return nil, fmt.Errorf("%w: %v is not within any configured filesystem: %s", ErrUnknownFilesystem, prefix, s.labels())
 	}
 	f, _, err := s.defaultFS()
 	return f, err
@@ -207,7 +232,7 @@ func (s *Server) defaultFS() (iduconfig.Filesystem, string, error) {
 	}
 	switch len(s.cfg.Filesystems) {
 	case 0:
-		return nil, "", fmt.Errorf("no filesystems are configured")
+		return nil, "", fmt.Errorf("%w: no filesystems are configured", ErrUnknownFilesystem)
 	case 1:
 		return s.cfg.Filesystems[0], "the only filesystem configured", nil
 	}

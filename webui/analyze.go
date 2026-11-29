@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,9 +25,10 @@ import (
 )
 
 const (
-	analyzeSampleInterval = time.Second
-	analyzeHistoryLen     = 60
-	maxAnalyzeOutputBytes = 256 * 1024
+	analyzeSampleInterval  = time.Second
+	analyzeHistoryLen      = 60
+	maxAnalyzeOutputBytes  = 256 * 1024
+	maxAnalyzeRequestBytes = 16 * 1024
 )
 
 // AnalyzeRunner executes an analysis for f, reporting progress to p and
@@ -103,6 +105,7 @@ type AnalyzeStatus struct {
 
 type analyzeState struct {
 	mu       sync.Mutex
+	closed   bool
 	running  bool
 	done     bool
 	fs       string
@@ -384,14 +387,17 @@ func (s *Server) handleAnalyzeStart(w http.ResponseWriter, r *http.Request) {
 		Force bool   `json:"force"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req)
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAnalyzeRequestBytes)).Decode(&req)
+		if err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid analyze request: "+err.Error())
+			return
+		}
 	}
 	f, err := s.selectFS(req.FS, "")
 	if err != nil {
 		writeAPIError(w, err)
 		return
 	}
-	prev := s.previousTotals(r.Context(), f)
 
 	kind := "analyze"
 	if req.Force {
@@ -401,32 +407,61 @@ func (s *Server) handleAnalyzeStart(w http.ResponseWriter, r *http.Request) {
 		kind += " --snapshot"
 	}
 
+	// Reserve the analysis before reading the previous totals so that a
+	// concurrent start is rejected immediately rather than after waiting
+	// for the database.
 	runCtx, cancel := context.WithCancel(context.Background())
-	prog := newWebProgress()
-	out := newCappedBuffer(maxAnalyzeOutputBytes)
-	fsLabel := cmp.Or(f.Config().Name, f.Location())
-
 	s.analyze.mu.Lock()
-	if s.analyze.running {
+	switch {
+	case s.analyze.closed:
 		s.analyze.mu.Unlock()
 		cancel()
-		prog.Stop()
+		writeError(w, http.StatusServiceUnavailable, "the server is shutting down")
+		return
+	case s.analyze.running:
+		s.analyze.mu.Unlock()
+		cancel()
 		writeError(w, http.StatusConflict, "an analysis is already running")
 		return
 	}
+	prog := newWebProgress()
+	out := newCappedBuffer(maxAnalyzeOutputBytes)
 	s.analyze.running = true
 	s.analyze.done = false
-	s.analyze.fs = fsLabel
+	s.analyze.fs = cmp.Or(f.Config().Name, f.Location())
 	s.analyze.kind = kind
 	s.analyze.errMsg = ""
-	s.analyze.previous = prev
+	s.analyze.previous = AnalyzePrevious{}
 	s.analyze.cancel = cancel
 	s.analyze.progress = prog
 	s.analyze.output = out
+	s.analyzeWG.Add(1)
 	s.analyze.mu.Unlock()
 
-	go s.runAnalysis(runCtx, cancel, f, prog, out, req.Force)
+	prev := s.previousTotals(r.Context(), f)
+	s.analyze.mu.Lock()
+	s.analyze.previous = prev
+	s.analyze.mu.Unlock()
+
+	go func() {
+		defer s.analyzeWG.Done()
+		s.runAnalysis(runCtx, cancel, f, prog, out, req.Force)
+	}()
 	writeJSON(w, http.StatusAccepted, s.analyze.snapshot(true))
+}
+
+// Close cancels any running analysis and waits for it to finish, so that
+// its database is closed cleanly. No new analyses can be started once
+// Close has been called.
+func (s *Server) Close() {
+	s.analyze.mu.Lock()
+	s.analyze.closed = true
+	cancel := s.analyze.cancel
+	s.analyze.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.analyzeWG.Wait()
 }
 
 func (s *Server) handleAnalyzeCancel(w http.ResponseWriter, _ *http.Request) {
