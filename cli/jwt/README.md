@@ -1,5 +1,4 @@
 # Package [cloudeng.io/cmd/idu/cli/jwt](https://pkg.go.dev/cloudeng.io/cmd/idu/cli/jwt?tab=doc)
-[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/cli/jwt)](https://goreportcard.com/report/cloudeng.io/cmd/idu/cli/jwt)
 
 ```go
 import cloudeng.io/cmd/idu/cli/jwt

@@ -1,5 +1,4 @@
 # Package [cloudeng.io/cmd/idu/summary](https://pkg.go.dev/cloudeng.io/cmd/idu/summary?tab=doc)
-[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/summary)](https://goreportcard.com/report/cloudeng.io/cmd/idu/summary)
 
 ```go
 import cloudeng.io/cmd/idu/summary
@@ -264,6 +263,13 @@ func (r *Reader) Subtrees(ctx context.Context, paths []string) ([]stats.Totals, 
 ```
 Subtrees is like Subtree but returns the recursive totals for each of paths,
 and whether each was found, reading them all at once.
+
+
+```go
+func (r *Reader) Summaries(ctx context.Context, paths []string) ([]stats.PrefixSummary, []bool, error)
+```
+Summaries is like Get but returns the summaries for each of paths, and
+whether each was found, reading all of them at once.
 
 
 ```go

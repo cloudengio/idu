@@ -453,7 +453,22 @@ function renderBars(containerId, items) {
     const pct = Math.min(100, Math.round((v / maxVal) * 100));
     const row = document.createElement("div");
     row.className = "metric-bar-row";
-    row.innerHTML = `<span>${item.label}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div><span class="num">${formatNum(v)}</span>`;
+
+    const label = document.createElement("span");
+    label.textContent = item.label;
+
+    const track = document.createElement("div");
+    track.className = "bar-track";
+    const fill = document.createElement("div");
+    fill.className = "bar-fill";
+    fill.style.width = `${pct}%`;
+    track.appendChild(fill);
+
+    const num = document.createElement("span");
+    num.className = "num";
+    num.textContent = formatNum(v);
+
+    row.append(label, track, num);
     box.appendChild(row);
   }
 }

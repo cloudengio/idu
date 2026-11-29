@@ -7,6 +7,7 @@ package jwt_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -112,6 +113,7 @@ func TestJWTIssue(t *testing.T) {
 	if resp, err := http.DefaultClient.Do(rebind); err != nil {
 		t.Fatal(err)
 	} else {
+		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 		if resp.StatusCode < 400 || len(resp.Cookies()) > 0 {
 			t.Fatalf("expected the request to be denied, got %v %v", resp.Status, resp.Cookies())
@@ -122,6 +124,7 @@ func TestJWTIssue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET %s failed: %v", url, err)
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 
 	var authCookie *http.Cookie

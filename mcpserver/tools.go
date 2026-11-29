@@ -7,7 +7,6 @@ package mcpserver
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -15,11 +14,11 @@ import (
 
 	"cloudeng.io/cmd/idu/idudb"
 	"cloudeng.io/cmd/idu/internal"
+	"cloudeng.io/cmd/idu/internal/apiquery"
 	"cloudeng.io/cmd/idu/query"
 	"cloudeng.io/cmd/idu/report"
 	"cloudeng.io/cmd/idu/stats"
 	"cloudeng.io/cmd/idu/summary"
-	"cloudeng.io/cmd/idu/usernames"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -223,10 +222,7 @@ type Children struct {
 
 // parseMetric parses name, which may use underscores rather than hyphens.
 func parseMetric(name string) (stats.Metric, error) {
-	if name == "" {
-		return stats.MetricStorageBytes, nil
-	}
-	m, err := stats.ParseMetric(strings.ReplaceAll(name, "_", "-"))
+	m, err := apiquery.ParseMetric(name)
 	if err != nil {
 		return 0, fmt.Errorf("%w, it must be one of: %v", err, metrics)
 	}
@@ -246,14 +242,9 @@ func (s *Server) children(ctx context.Context, _ *mcp.CallToolRequest, args Chil
 		return nil, Children{}, err
 	}
 	// All of the children are requested so that their number is known.
-	q := query.Query{Scope: query.Children, OrderBy: new(query.Total(metric)), Limit: query.MaxLimit}
-	res, path, err := s.run(ctx, args.FS, args.Prefix, q)
-	note := ""
-	if errors.Is(err, idudb.ErrStaleSubtrees) {
-		note = "the children are ordered by their own files only: " + err.Error()
-		q.OrderBy = new(query.Direct(metric))
-		res, path, err = s.run(ctx, args.FS, args.Prefix, q)
-	}
+	res, path, note, err := apiquery.RunChildren(ctx, func(ctx context.Context, q query.Query) (query.Result, string, error) {
+		return s.run(ctx, args.FS, args.Prefix, q)
+	}, metric)
 	if err != nil {
 		return nil, Children{}, err
 	}
@@ -300,47 +291,14 @@ type TopN struct {
 	Source  string  `json:"source" jsonschema:"how the ranking was obtained"`
 }
 
-// ids returns the uid and gid for the user and group names, either of
-// which may be empty.
-func ids(user, group string) (uid, gid *int64, err error) {
-	if user != "" {
-		id, err := usernames.Manager.UIDForName(user)
-		if err != nil {
-			return nil, nil, fmt.Errorf("unknown user: %q", user)
-		}
-		uid = &id
-	}
-	if group != "" {
-		id, err := usernames.Manager.GIDForName(group)
-		if err != nil {
-			return nil, nil, fmt.Errorf("unknown group: %q", group)
-		}
-		gid = &id
-	}
-	return uid, gid, nil
-}
-
 func (s *Server) topN(ctx context.Context, _ *mcp.CallToolRequest, args TopNArgs) (*mcp.CallToolResult, TopN, error) {
 	metric, err := parseMetric(args.Metric)
 	if err != nil {
 		return nil, TopN{}, err
 	}
 	by := cmp.Or(args.By, "subtree")
-	q := query.Query{Scope: query.Subtree, OrderBy: new(query.Total(metric)), Limit: limit(args.N)}
-	switch by {
-	case "subtree":
-	case "prefix":
-		q.OrderBy = new(query.Direct(metric))
-	case "user":
-		q.Table = query.Users
-	case "group":
-		q.Table = query.Groups
-	case "hotspot":
-		q.Table = query.Hotspots
-	default:
-		return nil, TopN{}, fmt.Errorf("unknown value for by: %q, it must be one of subtree, prefix, user, group or hotspot", by)
-	}
-	if q.UID, q.GID, err = ids(args.User, args.Group); err != nil {
+	q, err := apiquery.BuildTopQuery(by, metric, args.User, args.Group, limit(args.N))
+	if err != nil {
 		return nil, TopN{}, err
 	}
 	res, path, err := s.run(ctx, args.FS, args.Prefix, q)
@@ -358,13 +316,7 @@ func (s *Server) topN(ctx context.Context, _ *mcp.CallToolRequest, args TopNArgs
 
 // setName sets user or group to the name of id, if any, according to table.
 func (s *Server) setName(table query.Table, id *int64, user, group *string) {
-	switch {
-	case id == nil:
-	case table == query.Groups:
-		*group = usernames.Manager.NameForGID(*id)
-	default:
-		*user = usernames.Manager.NameForUID(*id)
-	}
+	apiquery.ResolvePrincipal(table, id, user, group)
 }
 
 // queryDescription describes the query tool, see the query package.
@@ -434,7 +386,7 @@ func (s *Server) query(ctx context.Context, _ *mcp.CallToolRequest, args QueryAr
 		q.OrderBy = &c
 	}
 	var err error
-	if q.UID, q.GID, err = ids(args.User, args.Group); err != nil {
+	if q.UID, q.GID, err = apiquery.LookupIDs(args.User, args.Group); err != nil {
 		return nil, QueryResult{}, err
 	}
 	res, path, err := s.run(ctx, args.FS, args.Prefix, q)

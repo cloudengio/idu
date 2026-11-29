@@ -65,6 +65,10 @@ func TestWebUIJWTAuth(t *testing.T) {
 					Name:     "idu_auth",
 					Insecure: true,
 				},
+				JWTValidatorConfig: jwtutil.JWTValidatorConfig{
+					Issuer:   "idu-test",
+					Audience: []string{"idu-webui"},
+				},
 			},
 			VerificationKeys: []keys.KeySpec{{User: "alice", ID: "k1"}},
 		},
@@ -94,8 +98,34 @@ func TestWebUIJWTAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// A token with a mismatched audience must be rejected with 401.
+	wrongIssuer, err := jwtutil.NewJWTIssuer(signer,
+		jwtutil.WithSubject("alice"),
+		jwtutil.WithIssuer("idu-test"),
+		jwtutil.WithAudience("other-app"),
+		jwtutil.WithExpiration(time.Hour),
+		jwtutil.WithInsecureCookie("idu_auth", jwtutil.JWTCookieConfig{}.ScopeAndDuration),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongRec := httptest.NewRecorder()
+	wrongIssuer.ServeHTTP(wrongRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/auth", nil))
+	wrongReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/v1/filesystems", nil)
+	wrongReq.Host = "127.0.0.1:8080"
+	wrongReq.RemoteAddr = "127.0.0.1:12345"
+	wrongReq.AddCookie(wrongRec.Result().Cookies()[0])
+	wrongAuthRec := httptest.NewRecorder()
+	handler.ServeHTTP(wrongAuthRec, wrongReq)
+	if wrongAuthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for mismatched audience, got %d", wrongAuthRec.Code)
+	}
+
 	issuer, err := jwtutil.NewJWTIssuer(signer,
 		jwtutil.WithSubject("alice"),
+		jwtutil.WithIssuer("idu-test"),
+		jwtutil.WithAudience("idu-webui"),
 		jwtutil.WithExpiration(time.Hour),
 		jwtutil.WithInsecureCookie("idu_auth", jwtutil.JWTCookieConfig{}.ScopeAndDuration),
 	)

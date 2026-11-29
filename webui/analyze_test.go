@@ -115,6 +115,15 @@ func TestAnalyzeLifecycleAndCancel(t *testing.T) {
 	if !st.Done || st.Running || st.Error == "" {
 		t.Fatalf("expected canceled done state with error, got %+v", st)
 	}
+
+	// ElapsedSeconds and PhaseForSeconds must remain frozen once stopped.
+	time.Sleep(30 * time.Millisecond)
+	var st2 webui.AnalyzeStatus
+	getJSON(t, h, "/api/v1/analyze/status", &st2)
+	if st2.ElapsedSeconds != st.ElapsedSeconds || st2.PhaseForSeconds != st.PhaseForSeconds {
+		t.Fatalf("timers continued ticking after Stop: got (%v, %v), want (%v, %v)",
+			st2.ElapsedSeconds, st2.PhaseForSeconds, st.ElapsedSeconds, st.PhaseForSeconds)
+	}
 }
 
 func assertRunningStatus(t *testing.T, st webui.AnalyzeStatus, seenForce bool) {

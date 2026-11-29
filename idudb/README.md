@@ -1,5 +1,4 @@
 # Package [cloudeng.io/cmd/idu/idudb](https://pkg.go.dev/cloudeng.io/cmd/idu/idudb?tab=doc)
-[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/idudb)](https://goreportcard.com/report/cloudeng.io/cmd/idu/idudb)
 
 ```go
 import cloudeng.io/cmd/idu/idudb
@@ -647,6 +646,11 @@ type Reader interface {
 	// visitor func should return false if it wants to stop the iteration over
 	// errors.
 	VisitErrors(ctx context.Context, key string, visitor func(ctx context.Context, key string, when time.Time, val []byte) bool) error
+
+	// GetSummaries calls fn with the summary stored in the summary bucket
+	// for each of keys, which are summary keys, or nil if there are none,
+	// in order. val is only valid for the duration of the call to fn.
+	GetSummaries(ctx context.Context, keys []string, fn func(i int, val []byte) error) error
 
 	// ScanSummaries iterates over summary entries in lexicographical key order,
 	// starting at exactKey and stopping once keys no longer match exactKey or

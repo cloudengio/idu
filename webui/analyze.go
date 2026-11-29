@@ -115,7 +115,6 @@ type analyzeState struct {
 	cancel   context.CancelFunc
 	progress *webProgress
 	output   *cappedBuffer
-	lastSnap AnalyzeStatus
 }
 
 type cappedBuffer struct {
@@ -131,7 +130,11 @@ func newCappedBuffer(maxBytes int) *cappedBuffer {
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.buf.Len()+len(p) > b.max {
+	origLen := len(p)
+	if len(p) > b.max {
+		b.buf.Reset()
+		p = p[len(p)-b.max:]
+	} else if b.buf.Len()+len(p) > b.max {
 		excess := b.buf.Len() + len(p) - b.max
 		if excess >= b.buf.Len() {
 			b.buf.Reset()
@@ -141,7 +144,10 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 			b.buf.Write(data)
 		}
 	}
-	return b.buf.Write(p)
+	if _, err := b.buf.Write(p); err != nil {
+		return 0, err
+	}
+	return origLen, nil
 }
 
 func (b *cappedBuffer) String() string {
@@ -164,6 +170,7 @@ type webProgress struct {
 
 	smu         sync.Mutex
 	stopped     bool
+	stoppedAt   time.Time
 	lastElapsed time.Duration
 	lastCounts  [3]int64
 	rates       [3]float64
@@ -303,6 +310,7 @@ func (p *webProgress) Stop() {
 	p.once.Do(func() {
 		p.smu.Lock()
 		p.stopped = true
+		p.stoppedAt = time.Now()
 		p.smu.Unlock()
 		close(p.done)
 		p.wg.Wait()
@@ -338,9 +346,13 @@ func (p *webProgress) snapshot(st AnalyzeStatus) AnalyzeStatus {
 	}
 
 	p.smu.Lock()
-	st.ElapsedSeconds = time.Since(p.start).Seconds()
+	now := time.Now()
+	if !p.stoppedAt.IsZero() {
+		now = p.stoppedAt
+	}
+	st.ElapsedSeconds = now.Sub(p.start).Seconds()
 	if !phaseStart.IsZero() {
-		st.PhaseForSeconds = time.Since(phaseStart).Seconds()
+		st.PhaseForSeconds = now.Sub(phaseStart).Seconds()
 	}
 	st.Phase = phase
 	st.StatsStarted = statsStarted
@@ -438,7 +450,11 @@ func (s *Server) handleAnalyzeStart(w http.ResponseWriter, r *http.Request) {
 	s.analyzeWG.Add(1)
 	s.analyze.mu.Unlock()
 
-	prev := s.previousTotals(r.Context(), f)
+	prevCtx, cancelPrev := context.WithCancel(r.Context())
+	stopAfter := context.AfterFunc(runCtx, cancelPrev)
+	prev := s.previousTotals(prevCtx, f)
+	stopAfter()
+	cancelPrev()
 	s.analyze.mu.Lock()
 	s.analyze.previous = prev
 	s.analyze.mu.Unlock()
@@ -490,7 +506,6 @@ func (s *Server) runAnalysis(ctx context.Context, cancel context.CancelFunc, f i
 		s.analyze.errMsg = err.Error()
 		_, _ = fmt.Fprintf(out, "\nanalyze failed: %v\n", err)
 	}
-	s.analyze.lastSnap = s.analyze.snapshotLocked(true)
 	s.analyze.mu.Unlock()
 }
 

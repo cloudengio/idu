@@ -12,13 +12,13 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"cloudeng.io/cmd/idu/iduconfig"
 	"cloudeng.io/cmd/idu/idudb"
 	"cloudeng.io/cmd/idu/internal"
+	"cloudeng.io/cmd/idu/internal/apiquery"
 	"cloudeng.io/cmd/idu/query"
 	"cloudeng.io/cmd/idu/stats"
 	"cloudeng.io/cmd/idu/summary"
@@ -176,6 +176,10 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err)
 		return
 	}
+	if len(res.Rows) == 0 {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("no usage data for %q", path))
+		return
+	}
 	row := res.Rows[0]
 	out := Usage{Path: path, Direct: newTotals(*row.Direct)}
 	if row.Total != nil {
@@ -189,24 +193,15 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	qv := r.URL.Query()
-	metric, err := parseMetric(qv.Get("metric"))
+	metric, err := apiquery.ParseMetric(qv.Get("metric"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	n := parseLimit(qv.Get("n"))
-	q := query.Query{
-		Scope:   query.Children,
-		OrderBy: new(query.Total(metric)),
-		Limit:   query.MaxLimit,
-	}
-	res, path, err := s.runQuery(r.Context(), qv.Get("fs"), qv.Get("prefix"), q)
-	note := ""
-	if errors.Is(err, idudb.ErrStaleSubtrees) {
-		note = "ordered by direct files only: " + err.Error()
-		q.OrderBy = new(query.Direct(metric))
-		res, path, err = s.runQuery(r.Context(), qv.Get("fs"), qv.Get("prefix"), q)
-	}
+	res, path, note, err := apiquery.RunChildren(r.Context(), func(ctx context.Context, q query.Query) (query.Result, string, error) {
+		return s.runQuery(ctx, qv.Get("fs"), qv.Get("prefix"), q)
+	}, metric)
 	if err != nil {
 		writeAPIError(w, err)
 		return
@@ -232,14 +227,14 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTop(w http.ResponseWriter, r *http.Request) {
 	qv := r.URL.Query()
-	metric, err := parseMetric(qv.Get("metric"))
+	metric, err := apiquery.ParseMetric(qv.Get("metric"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	by := cmp.Or(qv.Get("by"), "subtree")
 	n := parseLimit(qv.Get("n"))
-	q, err := s.buildTopQuery(by, metric, qv.Get("user"), qv.Get("group"), n)
+	q, err := apiquery.BuildTopQuery(by, metric, qv.Get("user"), qv.Get("group"), n)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -259,7 +254,7 @@ func (s *Server) handleTop(w http.ResponseWriter, r *http.Request) {
 		if row.Hotspot != nil {
 			entry.Hotspot = fmt.Sprintf("%.2fx (%.0f%% max child)", row.Hotspot.StorageAmplification, row.Hotspot.MaxChildShare*100)
 		}
-		s.resolvePrincipal(q.Table, row.ID, &entry.User, &entry.Group)
+		apiquery.ResolvePrincipal(q.Table, row.ID, &entry.User, &entry.Group)
 		entries = append(entries, entry)
 	}
 	writeJSON(w, http.StatusOK, TopResult{
@@ -325,66 +320,6 @@ func (s *Server) runQuery(ctx context.Context, fsName, prefix string, q query.Qu
 	return res, path, err
 }
 
-func (s *Server) buildTopQuery(by string, metric stats.Metric, user, group string, n int) (query.Query, error) {
-	q := query.Query{Scope: query.Subtree, Limit: n}
-	if (user != "" || group != "") && by != "prefix" {
-		return query.Query{}, fmt.Errorf("user and group may only be specified with by=prefix, not by=%v", by)
-	}
-	switch by {
-	case "subtree":
-		q.Table = query.Prefixes
-		q.OrderBy = new(query.Total(metric))
-	case "prefix":
-		q.Table = query.Prefixes
-		q.OrderBy = new(query.Direct(metric))
-		if user != "" {
-			uid, err := s.names.UIDForName(user)
-			if err != nil {
-				return query.Query{}, err
-			}
-			q.UID = &uid
-		}
-		if group != "" {
-			gid, err := s.names.GIDForName(group)
-			if err != nil {
-				return query.Query{}, err
-			}
-			q.GID = &gid
-		}
-	case "user":
-		q.Table = query.Users
-		q.OrderBy = new(query.Total(metric))
-	case "group":
-		q.Table = query.Groups
-		q.OrderBy = new(query.Total(metric))
-	case "hotspot":
-		q.Table = query.Hotspots
-		q.OrderBy = new(query.Total(metric))
-	default:
-		return query.Query{}, fmt.Errorf("invalid by %q: must be one of subtree, prefix, user, group, hotspot", by)
-	}
-	return q, nil
-}
-
-func (s *Server) resolvePrincipal(table query.Table, id *int64, user, group *string) {
-	if id == nil {
-		return
-	}
-	switch table {
-	case query.Users:
-		*user = s.names.NameForUID(*id)
-	case query.Groups:
-		*group = s.names.NameForGID(*id)
-	}
-}
-
-func parseMetric(name string) (stats.Metric, error) {
-	if name == "" {
-		return stats.MetricStorageBytes, nil
-	}
-	return stats.ParseMetric(strings.ReplaceAll(name, "_", "-"))
-}
-
 func parseLimit(raw string) int {
 	if raw == "" {
 		return defaultN
@@ -400,7 +335,7 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	if errors.Is(err, ErrLocked) {
 		status = http.StatusServiceUnavailable
-	} else if errors.Is(err, iduconfig.ErrFilesystemNameRequired) || errors.Is(err, ErrUnknownFilesystem) {
+	} else if errors.Is(err, iduconfig.ErrFilesystemNameRequired) || errors.Is(err, ErrUnknownFilesystem) || errors.Is(err, query.ErrUnsupported) {
 		status = http.StatusBadRequest
 	}
 	writeError(w, status, err.Error())
@@ -411,7 +346,12 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_, _ = w.Write(data)
 }

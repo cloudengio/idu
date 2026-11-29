@@ -14,16 +14,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"path/filepath"
-	"runtime"
-	"strings"
 	"sync"
 	"time"
 
 	"cloudeng.io/cmd/idu/iduconfig"
 	"cloudeng.io/cmd/idu/idudb"
+	"cloudeng.io/cmd/idu/internal/apiquery"
 	"cloudeng.io/cmd/idu/summary"
-	"cloudeng.io/cmd/idu/usernames"
 )
 
 // BasePath is the URL prefix under which the REST API is mounted.
@@ -34,7 +31,7 @@ const DefaultOpenTimeout = 5 * time.Second
 
 // ErrUnknownFilesystem is returned when a request names, or refers to a
 // prefix within, a filesystem that is not configured.
-var ErrUnknownFilesystem = errors.New("unknown filesystem")
+var ErrUnknownFilesystem = apiquery.ErrUnknownFilesystem
 
 // ErrLocked is returned when a database cannot be opened within the open timeout.
 var ErrLocked = errors.New("the database is locked, probably because an analysis is running: try again later")
@@ -102,7 +99,6 @@ type Server struct {
 	assets  fs.FS
 	mu      sync.Mutex
 	dbLocks map[string]dbLock
-	names   *usernames.IDManager
 
 	analyze   analyzeState
 	analyzeWG sync.WaitGroup
@@ -118,7 +114,6 @@ func NewServer(cfg iduconfig.T, opts ...Option) *Server {
 			logger:      slog.Default(),
 		},
 		dbLocks: map[string]dbLock{},
-		names:   &usernames.Manager,
 	}
 	for _, fn := range opts {
 		fn(&s.opts)
@@ -196,81 +191,13 @@ func (s *Server) openError(ctx, openCtx context.Context, f iduconfig.Filesystem,
 }
 
 func (s *Server) lookup(fsName, prefix string) (iduconfig.Filesystem, string, error) {
-	f, err := s.selectFS(fsName, prefix)
-	if err != nil {
-		return nil, "", err
-	}
-	return iduconfig.T{Filesystems: iduconfig.Filesystems{f}}.Lookup("", prefix)
+	return apiquery.Lookup(s.cfg, s.opts.defaultFS, fsName, prefix)
 }
 
 func (s *Server) selectFS(fsName, prefix string) (iduconfig.Filesystem, error) {
-	if fsName != "" {
-		if f, ok := s.cfg.ForName(fsName); ok {
-			return f, nil
-		}
-		for _, f := range s.cfg.Filesystems {
-			if samePath(f.Location(), fsName) {
-				return f, nil
-			}
-		}
-		return nil, fmt.Errorf("%w: no filesystem named or rooted at %q is configured; configured: %s", ErrUnknownFilesystem, fsName, s.labels())
-	}
-	if isAbs(prefix) {
-		if r, ok := s.cfg.ForPrefix(prefix); ok {
-			return r, nil
-		}
-		return nil, fmt.Errorf("%w: %v is not within any configured filesystem: %s", ErrUnknownFilesystem, prefix, s.labels())
-	}
-	f, _, err := s.defaultFS()
-	return f, err
+	return apiquery.SelectFS(s.cfg, s.opts.defaultFS, fsName, prefix)
 }
 
 func (s *Server) defaultFS() (iduconfig.Filesystem, string, error) {
-	if s.opts.defaultFS != "" {
-		f, err := s.selectFS(s.opts.defaultFS, "")
-		return f, "configured as the default", err
-	}
-	switch len(s.cfg.Filesystems) {
-	case 0:
-		return nil, "", fmt.Errorf("%w: no filesystems are configured", ErrUnknownFilesystem)
-	case 1:
-		return s.cfg.Filesystems[0], "the only filesystem configured", nil
-	}
-	for _, f := range s.cfg.Filesystems {
-		if r, ok := f.(*iduconfig.Root); ok && isVolumeRoot(r.Root) {
-			return f, "the local filesystem, its root is " + r.Root, nil
-		}
-	}
-	return nil, "", fmt.Errorf("%w: set fs to one of: %s", iduconfig.ErrFilesystemNameRequired, s.labels())
-}
-
-func (s *Server) labels() string {
-	labels := make([]string, len(s.cfg.Filesystems))
-	for i, f := range s.cfg.Filesystems {
-		labels[i] = iduconfig.Label(f)
-	}
-	return strings.Join(labels, ", ")
-}
-
-func isAbs(path string) bool {
-	return filepath.IsAbs(path) || strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`)
-}
-
-func isVolumeRoot(root string) bool {
-	if root == "" {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		vol := filepath.VolumeName(root)
-		return vol != "" && strings.TrimPrefix(root, vol) == `\`
-	}
-	return root == "/"
-}
-
-func samePath(a, b string) bool {
-	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(ca, cb)
-	}
-	return ca == cb
+	return apiquery.DefaultFS(s.cfg, s.opts.defaultFS)
 }

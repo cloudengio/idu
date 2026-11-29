@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"cloudeng.io/cmd/idu/cli/analyze"
@@ -25,7 +26,6 @@ import (
 	"cloudeng.io/logging/ctxlog"
 	"cloudeng.io/webapp"
 	"cloudeng.io/webapp/webassets"
-	"cloudeng.io/webapp/webauth/jwtutil"
 	"cloudeng.io/webapp/websec"
 )
 
@@ -130,6 +130,7 @@ func (c *Commands) buildHandler(ctx context.Context, cfg iduconfig.T, fl *Flags,
 		webui.WithOpenTimeout(fl.OpenTimeout),
 		webui.WithAnalyzer(c.analyzer()),
 		webui.WithDefaultFilesystem(c.env.FS),
+		webui.WithVersion(buildVersion()),
 		webui.WithLogger(logger),
 	)
 
@@ -152,14 +153,22 @@ func (c *Commands) buildHandler(ctx context.Context, cfg iduconfig.T, fl *Flags,
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to resolve verification keys: %w", err)
 		}
-		validator, err := jwtutil.ValidatorForKeys(ctx, pubKeys...)
+		validator, err := cfg.WebUI.JWTVerification.NewCookieValidator(ctx, pubKeys...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create JWT validator: %w", err)
 		}
-		secOpts = append(secOpts, websec.WithJWTCookie(cfg.WebUI.JWTVerification.Name, validator))
+		secOpts = append(secOpts, websec.WithJWTCookie(validator.Name(), validator))
 	}
 
 	return srv, websec.NewLocalHost(srv.Handler(), secOpts...), nil
+}
+
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	return info.Main.Version
 }
 
 func (c *Commands) analyzer() webui.AnalyzeRunner {

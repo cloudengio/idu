@@ -209,15 +209,20 @@ func oneShotHandler(next http.Handler, cancel context.CancelFunc) http.Handler {
 	issued := false
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		defer mu.Unlock()
 		if issued {
+			mu.Unlock()
 			http.Error(w, "a token has already been issued", http.StatusGone)
 			return
 		}
+		w.Header().Set("Connection", "close")
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		if rec.status >= 200 && rec.status < 400 {
+		didIssue := rec.status >= 200 && rec.status < 400
+		if didIssue {
 			issued = true
+		}
+		mu.Unlock()
+		if didIssue {
 			if fl, ok := w.(http.Flusher); ok {
 				fl.Flush()
 			}
