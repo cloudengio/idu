@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"testing"
@@ -19,13 +20,18 @@ import (
 	"cloudeng.io/file/localfs"
 )
 
-// lstatFaultFS fails Lstat for the files in fail.
+// lstatFaultFS fails Lstat for the files in fail and LevelScanner for the
+// directories in failDir.
 type lstatFaultFS struct {
 	filewalk.FS
-	fail map[string]bool
+	fail    map[string]bool
+	failDir map[string]bool
 }
 
-var errInjectedStat = errors.New("injected stat failure")
+var (
+	errInjectedStat = errors.New("injected stat failure")
+	errInjectedScan = errors.New("injected scan failure")
+)
 
 func (f lstatFaultFS) Lstat(ctx context.Context, path string) (file.Info, error) {
 	if f.fail[path] {
@@ -33,6 +39,21 @@ func (f lstatFaultFS) Lstat(ctx context.Context, path string) (file.Info, error)
 	}
 	return f.FS.Lstat(ctx, path)
 }
+
+func (f lstatFaultFS) LevelScanner(path string) filewalk.LevelScanner {
+	if f.failDir[path] {
+		return errLevelScanner{err: errInjectedScan}
+	}
+	return f.FS.LevelScanner(path)
+}
+
+type errLevelScanner struct {
+	err error
+}
+
+func (s errLevelScanner) Scan(context.Context, int) bool { return false }
+func (s errLevelScanner) Contents() []filewalk.Entry     { return nil }
+func (s errLevelScanner) Err() error                     { return s.err }
 
 func recordedErrors(ctx context.Context, t *testing.T, dbDir string) []string {
 	t.Helper()
@@ -57,6 +78,18 @@ func recordedErrors(ctx context.Context, t *testing.T, dbDir string) []string {
 // nothing has changed: the errors are deleted when the analysis starts and
 // must therefore be found, and recorded, again.
 func TestIncrementalScanKeepsErrors(t *testing.T) {
+	t.Run("level_scanner_fault", func(t *testing.T) {
+		runIncrementalScanKeepsErrors(t, true)
+	})
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		t.Run("chmod_0000", func(t *testing.T) {
+			runIncrementalScanKeepsErrors(t, false)
+		})
+	}
+}
+
+func runIncrementalScanKeepsErrors(t *testing.T, injectDirErr bool) {
+	t.Helper()
 	ctx := context.Background()
 	root, sub, dbDir := createRootAndSub(t)
 	badFile := filepath.Join(sub, "bad")
@@ -65,21 +98,23 @@ func TestIncrementalScanKeepsErrors(t *testing.T) {
 	}
 	want := []string{badFile}
 
-	// A directory that can't be read, unless running as root.
-	if os.Geteuid() != 0 {
-		noread := filepath.Join(root, "noread")
-		if err := os.Mkdir(noread, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	noread := filepath.Join(root, "noread")
+	if err := os.Mkdir(noread, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failDir := map[string]bool{}
+	if injectDirErr {
+		failDir[noread] = true
+	} else {
 		if err := os.Chmod(noread, 0o000); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(noread, 0o755) })
-		want = append(want, noread)
-		sort.Strings(want)
 	}
+	want = append(want, noread)
+	sort.Strings(want)
 
-	fs := lstatFaultFS{FS: localfs.New(), fail: map[string]bool{badFile: true}}
+	fs := lstatFaultFS{FS: localfs.New(), fail: map[string]bool{badFile: true}, failDir: failDir}
 	analyze := func(target string, force bool) {
 		t.Helper()
 		db, err := openTestDB(ctx, dbDir)
@@ -133,10 +168,7 @@ func TestIncrementalScanKeepsErrors(t *testing.T) {
 	// is stored, even though its directory is unchanged.
 	delete(fs.fail, badFile)
 	analyze(root, false)
-	want = want[:0:0]
-	if os.Geteuid() != 0 {
-		want = []string{filepath.Join(root, "noread")}
-	}
+	want = []string{noread}
 	check("after the error is fixed")
 	size, _, bytesAfter := storedFile(ctx, t, dbDir, sub, "bad")
 	if size != 1 || bytesAfter != bytesBefore+1 {
