@@ -7,6 +7,7 @@ package cli_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -44,7 +45,7 @@ func TestLoadKeyFiles(t *testing.T) {
 
 	// A file in no supported format reports why each format was rejected.
 	err := cli.LoadKeyFiles(ctx, garbage)
-	if err == nil || !strings.Contains(err.Error(), garbage) {
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", garbage)) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for _, format := range []string{"keys.Info JSON", "keys.Info YAML", "keystore JSON", "keystore YAML"} {
