@@ -157,6 +157,9 @@ func (c *Commands) Issue(ctx context.Context, values any, _ []string) error {
 			websec.WithAllowedHosts("127.0.0.1", "localhost", "::1", host)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// Disable HTTP keep-alives so one-shot shutdown does not wait on idle
+	// client connections (including rejected probes or browser sockets).
+	srv.SetKeepAlivesEnabled(false)
 
 	url := fmt.Sprintf("http://%s%s", ln.Addr().String(), urlPath)
 	_, _ = fmt.Fprintf(c.stdout, "%s\n", url)
@@ -208,13 +211,13 @@ func oneShotHandler(next http.Handler, cancel context.CancelFunc) http.Handler {
 	var mu sync.Mutex
 	issued := false
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
 		mu.Lock()
 		if issued {
 			mu.Unlock()
 			http.Error(w, "a token has already been issued", http.StatusGone)
 			return
 		}
-		w.Header().Set("Connection", "close")
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		didIssue := rec.status >= 200 && rec.status < 400
@@ -223,9 +226,6 @@ func oneShotHandler(next http.Handler, cancel context.CancelFunc) http.Handler {
 		}
 		mu.Unlock()
 		if didIssue {
-			if fl, ok := w.(http.Flusher); ok {
-				fl.Flush()
-			}
 			cancel()
 		}
 	})

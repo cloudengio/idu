@@ -103,6 +103,11 @@ func TestJWTIssue(t *testing.T) {
 
 	url := waitForURL(t, &out, errCh)
 
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+	defer client.CloseIdleConnections()
+
 	// A request with an unexpected Host header, as used by DNS rebinding,
 	// is rejected and does not use up the one-shot token.
 	rebind, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -110,7 +115,7 @@ func TestJWTIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	rebind.Host = "attacker.example"
-	if resp, err := http.DefaultClient.Do(rebind); err != nil {
+	if resp, err := client.Do(rebind); err != nil {
 		t.Fatal(err)
 	} else {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -120,7 +125,11 @@ func TestJWTIssue(t *testing.T) {
 		}
 	}
 
-	resp, err := http.Get(url) //nolint:gosec,noctx
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("GET %s failed: %v", url, err)
 	}
