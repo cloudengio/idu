@@ -18,6 +18,7 @@
 # Generated reports, but not the internal/reports package.
 /reports/
 .*.swp
+.DS_Store
 
 go.work
 go.work.sum
@@ -33,3 +34,6 @@ improvements.md
 .mcp.json
 CLAUDE.md
 GEMINI.md
+
+# macOS clipboard files
+*.textClipping

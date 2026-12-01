@@ -1,5 +1,4 @@
 # Package [cloudeng.io/cmd/idu/idudb/backends/badgerdb](https://pkg.go.dev/cloudeng.io/cmd/idu/idudb/backends/badgerdb?tab=doc)
-[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/idudb/backends/badgerdb)](https://goreportcard.com/report/cloudeng.io/cmd/idu/idudb/backends/badgerdb)
 
 ```go
 import cloudeng.io/cmd/idu/idudb/backends/badgerdb
@@ -144,6 +143,12 @@ GetMeta retrieves a metadata entry from the metadata bucket into buf.
 func (db *Database) GetSubtrees(ctx context.Context, keys []string, fn func(i int, val []byte) error) error
 ```
 GetSubtrees is like GetBatch but for the subtree bucket.
+
+
+```go
+func (db *Database) GetSummaries(ctx context.Context, keys []string, fn func(i int, val []byte) error) error
+```
+GetSummaries is like GetBatch but for the summary bucket.
 
 
 ```go

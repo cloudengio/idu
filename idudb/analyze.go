@@ -304,8 +304,16 @@ type prefixState struct {
 	// their position in current, it is created when the first file is
 	// re-stat'ed.
 	restatIndex map[string]int
-	// restatChanged is true if any of the re-stat'ed files had changed.
+	// restatChanged is true if any of the re-stat'ed files had changed, or
+	// if files missing from an unchanged prefix were found.
 	restatChanged bool
+	// storedFiles is the number of files stored for an unchanged prefix and
+	// unchangedFiles the files found in it that were not stat'ed. A file
+	// whose stat failed when the prefix was last scanned is not stored, so
+	// more files than are stored implies that such failures occurred and
+	// the missing files must be stat'ed again to record their errors anew.
+	storedFiles    int
+	unchangedFiles []filewalk.Entry
 }
 
 func (w *walker) dbLogErr(ctx context.Context, prefix string, val []byte) {
@@ -361,6 +369,7 @@ func (w *walker) handlePrefix(ctx context.Context, state *prefixState, prefix st
 		// Can reuse all file entries, but will need to restat all
 		// prefixes/directories in any case.
 		state.current.SetInfoList(state.existing.FilesOnly())
+		state.storedFiles = len(state.current.InfoList())
 		w.pt.ParentUnchanged()
 		return false, true, nil
 	}
@@ -446,6 +455,7 @@ func (w *walker) Contents(ctx context.Context, state *prefixState, prefix string
 		}
 		if state.parentUnchanged && !entry.IsDir() {
 			state.nfiles++
+			state.unchangedFiles = append(state.unchangedFiles, entry)
 			if w.restat != nil && w.restat(path) {
 				restat = append(restat, entry)
 			}
@@ -508,6 +518,45 @@ func (w *walker) restatFiles(ctx context.Context, state *prefixState, prefix str
 	return nil
 }
 
+// statMissingFiles stats the files in an unchanged prefix that are not
+// stored for it. These are typically files whose stat failed when the
+// prefix was last scanned, and since the errors recorded by that scan were
+// deleted when this analysis started, they must be stat'ed again so that
+// any errors are recorded again, or the files stored if the stat succeeds.
+func (w *walker) statMissingFiles(ctx context.Context, state *prefixState, prefix string) error {
+	seen := state.unchangedFiles
+	state.unchangedFiles = nil
+	if len(seen) <= state.storedFiles {
+		return nil
+	}
+	stored := make(map[string]struct{}, state.storedFiles)
+	for _, fi := range state.current.InfoList() {
+		if !fi.IsDir() {
+			stored[fi.Name()] = struct{}{}
+		}
+	}
+	var missing []filewalk.Entry
+	for _, entry := range seen {
+		if _, ok := stored[entry.Name]; !ok {
+			missing = append(missing, entry)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	_, all, err := w.processStats(ctx, prefix, missing)
+	if err != nil {
+		return err
+	}
+	// Files whose stat failed again are not counted, as for a changed prefix.
+	state.nfiles -= int64(len(missing) - len(all))
+	if len(all) > 0 {
+		state.current.AppendInfoList(all)
+		state.restatChanged = true
+	}
+	return nil
+}
+
 // fileUnchanged returns true if the file described by cur, as returned by
 // stat, is unchanged from prev, as stored for prefix pi.
 func fileUnchanged(pi prefixinfo.T, prev, cur file.Info) bool {
@@ -557,6 +606,12 @@ func (w *walker) Done(ctx context.Context, state *prefixState, prefix string, er
 			}
 		}
 		return state.contentsErr
+	}
+
+	if state.parentUnchanged {
+		if err := w.statMissingFiles(ctx, state, prefix); err != nil {
+			return err
+		}
 	}
 
 	n, unchanged, err := w.handleDeletedOrChangedPrefixes(ctx, prefix, state.parentUnchanged, state.current, state.existing)

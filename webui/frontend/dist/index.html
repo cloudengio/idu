@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>idu — Disk Usage Explorer</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>idu</h1>
+      <span class="subtitle">Disk Usage Explorer</span>
+      <span id="busy-indicator" class="busy-indicator" role="status" aria-live="polite" hidden>
+        <span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading…</span>
+      </span>
+    </div>
+    <nav class="page-tabs" role="tablist" aria-label="Pages">
+      <button class="page-tab active" role="tab" aria-selected="true" data-page="view">View</button>
+      <button class="page-tab" role="tab" aria-selected="false" data-page="analyze">Analyze</button>
+      <button class="page-tab" role="tab" aria-selected="false" data-page="errors">Errors</button>
+    </nav>
+    <div class="controls">
+      <label class="control">
+        <span>Filesystem</span>
+        <select id="fs-select" aria-label="Filesystem"></select>
+      </label>
+      <button id="home-btn" type="button">Home</button>
+      <button id="refresh-btn" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="status-banner" class="banner" hidden role="status"></section>
+
+    <section id="page-view" class="page">
+      <div class="view-upper">
+        <section id="tree-pane" class="pane card" aria-label="Directory tree">
+          <div class="pane-header">
+            <h2 id="tree-title">/</h2>
+          </div>
+          <div id="tree-container" class="tree-container" role="tree" aria-labelledby="tree-title">
+            <p class="loading-placeholder"><span class="spinner" aria-hidden="true"></span>Loading…</p>
+          </div>
+        </section>
+
+        <section id="summary-pane" class="pane card" aria-label="Summary">
+          <div class="pane-header">
+            <h2>Summary</h2>
+            <span id="summary-analyzed" class="meta"></span>
+          </div>
+          <div id="summary-body" class="summary-body">
+            <p class="loading-placeholder"><span class="spinner" aria-hidden="true"></span>Loading…</p>
+          </div>
+        </section>
+      </div>
+
+      <section id="topn-pane" class="card topn-pane" aria-label="Top-N">
+        <div class="pane-header">
+          <h2 id="topn-title">Top-N</h2>
+          <span id="topn-meta" class="meta"></span>
+        </div>
+        <div class="topn-tabs" role="tablist" aria-label="Top-N metrics">
+          <button class="topn-tab" role="tab" aria-selected="false" data-topn="bytes">Bytes</button>
+          <button class="topn-tab active" role="tab" aria-selected="true" data-topn="storage">Storage</button>
+          <button class="topn-tab" role="tab" aria-selected="false" data-topn="files">Files</button>
+          <button class="topn-tab" role="tab" aria-selected="false" data-topn="prefixes">Prefixes</button>
+          <button class="topn-tab" role="tab" aria-selected="false" data-topn="users">Users</button>
+          <button class="topn-tab" role="tab" aria-selected="false" data-topn="groups">Groups</button>
+          <button class="topn-tab" role="tab" aria-selected="false" data-topn="hotspots">Hotspots</button>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="topn-caption" class="table-wrapper">
+          <table class="data-table" style="--label-1:'Value';--label-2:'Entry';--label-3:'Detail'">
+            <caption id="topn-caption" class="sr-only">Top-N entries beneath selected prefix</caption>
+            <thead>
+              <tr>
+                <th scope="col" class="num" id="topn-col-val">Storage</th>
+                <th scope="col" id="topn-col-entry">Prefix</th>
+                <th scope="col" class="num" id="topn-col-detail" hidden>Hotspot</th>
+              </tr>
+            </thead>
+            <tbody id="topn-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <section id="page-errors" class="page" hidden>
+      <div id="errors-pane" class="card">
+        <div class="pane-header">
+          <h2 id="errors-title">Errors</h2>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="errors-caption" class="table-wrapper">
+          <table class="data-table" style="--label-1:'Path';--label-2:'When';--label-3:'Message'">
+            <caption id="errors-caption">Recorded analysis errors</caption>
+            <thead>
+              <tr>
+                <th scope="col">Path</th>
+                <th scope="col">When</th>
+                <th scope="col">Message</th>
+              </tr>
+            </thead>
+            <tbody id="errors-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="page-analyze" class="page" hidden>
+      <div class="analyze-header card">
+        <div class="analyze-status-row">
+          <span id="analyze-state-badge" class="badge">idle</span>
+          <strong id="analyze-kind">analyze</strong>
+          <span id="analyze-elapsed" class="meta"></span>
+          <span id="analyze-phase" class="phase-pill" hidden></span>
+        </div>
+        <div class="analyze-actions">
+          <button id="analyze-run-btn" type="button" class="primary">Analyze</button>
+          <button id="analyze-cancel-btn" type="button" disabled>Cancel</button>
+        </div>
+      </div>
+
+      <div id="analyze-progress-wrap" class="card analyze-progress-card" hidden>
+        <div class="progress-row">
+          <span>Scan progress vs previous analysis</span>
+          <span id="analyze-progress-label" class="meta"></span>
+        </div>
+        <progress id="analyze-progress-bar" max="1" value="0"></progress>
+      </div>
+
+      <div class="analyze-grid">
+        <section class="card">
+          <h2>Counters</h2>
+          <div tabindex="0" role="region" aria-labelledby="analyze-counters-caption" class="table-wrapper compact">
+            <table class="data-table" style="--label-1:'Counter';--label-2:'Scanned';--label-3:'Previous'">
+              <caption id="analyze-counters-caption">Scanned vs previous analysis</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Counter</th>
+                  <th scope="col" class="num">Scanned</th>
+                  <th scope="col" class="num">Previous / Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th>prefixes</th>
+                  <td id="az-prefixes" class="num">0</td>
+                  <td id="az-prev-prefixes" class="num">unknown</td>
+                </tr>
+                <tr>
+                  <th>files</th>
+                  <td id="az-files" class="num">0</td>
+                  <td id="az-prev-files" class="num">unknown</td>
+                </tr>
+                <tr>
+                  <th>stat ops</th>
+                  <td id="az-stats" class="num">0</td>
+                  <td id="az-latency" class="num">mean latency 0s</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p id="az-prev-meta" class="stat-sub">previous analysis: unknown</p>
+        </section>
+
+        <section class="card">
+          <h2>Memory</h2>
+          <p id="az-memory-summary" class="stat-sub">heap 0.000 GiB, total 0.000 GiB, peak RSS unknown, goroutines 0, GC cycles 0</p>
+          <div id="az-heap-chart" class="sparkline-box" aria-label="Heap in use history"></div>
+        </section>
+      </div>
+
+      <div class="rates-grid">
+        <section class="card">
+          <h2>Prefixes / sec</h2>
+          <p id="az-rate-prefixes-meta" class="stat-sub">0/s (peak 0/s)</p>
+          <div id="az-rate-prefixes-chart" class="sparkline-box"></div>
+        </section>
+        <section class="card">
+          <h2>Files / sec</h2>
+          <p id="az-rate-files-meta" class="stat-sub">0/s (peak 0/s)</p>
+          <div id="az-rate-files-chart" class="sparkline-box"></div>
+        </section>
+        <section class="card">
+          <h2>Stat ops / sec</h2>
+          <p id="az-rate-stats-meta" class="stat-sub">0/s (peak 0/s)</p>
+          <div id="az-rate-stats-chart" class="sparkline-box"></div>
+        </section>
+      </div>
+
+      <div class="analyze-grid">
+        <section class="card">
+          <h2>Outstanding</h2>
+          <div id="az-outstanding-bars" class="bars-list"></div>
+        </section>
+        <section class="card">
+          <h2>Events</h2>
+          <div id="az-events-bars" class="bars-list"></div>
+        </section>
+      </div>
+
+      <section class="card">
+        <h2>Output</h2>
+        <pre id="az-output" class="analyze-output"></pre>
+      </section>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

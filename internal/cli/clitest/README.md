@@ -1,5 +1,4 @@
 # Package [cloudeng.io/cmd/idu/internal/cli/clitest](https://pkg.go.dev/cloudeng.io/cmd/idu/internal/cli/clitest?tab=doc)
-[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/internal/cli/clitest)](https://goreportcard.com/report/cloudeng.io/cmd/idu/internal/cli/clitest)
 
 ```go
 import cloudeng.io/cmd/idu/internal/cli/clitest
@@ -20,6 +19,13 @@ func CreateHardlinkTree(t *testing.T, root string)
 ```
 CreateHardlinkTree creates a tree with hard links to files in sibling
 directories whose names share a string prefix (a, a-b, ab).
+
+### Func EnsureDirModTimeChanged
+```go
+func EnsureDirModTimeChanged(t *testing.T, dir string, fn func())
+```
+EnsureDirModTimeChanged runs fn and advances dir's modification time if the
+filesystem timestamp did not advance (e.g. due to coarse clock ticks).
 
 ### Func LinkUnchanged
 ```go

@@ -1,5 +1,4 @@
 # Package [cloudeng.io/cmd/idu/iduconfig](https://pkg.go.dev/cloudeng.io/cmd/idu/iduconfig?tab=doc)
-[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/iduconfig)](https://goreportcard.com/report/cloudeng.io/cmd/idu/iduconfig)
 
 ```go
 import cloudeng.io/cmd/idu/iduconfig
@@ -118,13 +117,6 @@ which is to be interpreted as being unbounded, if there is no such key,
 which is the case for the empty prefix and for prefixes that consist solely
 of 0xff bytes.
 
-### Func PrintLocated
-```go
-func PrintLocated(w io.Writer, loc *cmdconfig.Located)
-```
-PrintLocated writes comments naming the YAML and environment variable files
-in loc to w in the same format used by cmdconfig.ConfigCommands.Show.
-
 
 
 ## Types
@@ -217,6 +209,65 @@ const (
 	HardlinkDedupRescan HardlinkDedup = "rescan"
 )
 ```
+
+
+
+
+### Type JWTIssuerConfig
+```go
+type JWTIssuerConfig struct {
+	jwtutil.JWTCookieSignerConfig `yaml:",inline"`
+	SigningKey                    keys.KeySpec `yaml:"signing_key" doc:"key spec (user:id or id) of the private signing key"`
+	Redirect                      string       `yaml:"redirect,omitempty" doc:"URL to redirect to after issuing the JWT cookie"`
+}
+```
+JWTIssuerConfig configures the JWT cookie issuer used by `idu jwt issue`.
+
+### Methods
+
+```go
+func (c JWTIssuerConfig) IssuerOptions(issueRedirect bool) []jwtutil.JWTIssuerOption
+```
+IssuerOptions returns the jwtutil.JWTIssuerOption values derived from c.
+
+
+```go
+func (c *JWTIssuerConfig) UnmarshalYAML(node *yaml.Node) error
+```
+UnmarshalYAML implements yaml.Unmarshaler, rejecting unknown keys, including
+those of the cookie section.
+
+
+```go
+func (c JWTIssuerConfig) Validate() error
+```
+Validate checks that JWTIssuerConfig is valid.
+
+
+
+
+### Type JWTValidatorConfig
+```go
+type JWTValidatorConfig struct {
+	jwtutil.JWTCookieValidatorConfig `yaml:",inline"`
+	VerificationKeys                 []keys.KeySpec `yaml:"verification_keys" doc:"key specs of the public keys used to verify JWTs"`
+}
+```
+JWTValidatorConfig configures JWT cookie verification for the web UI.
+
+### Methods
+
+```go
+func (c *JWTValidatorConfig) UnmarshalYAML(node *yaml.Node) error
+```
+UnmarshalYAML implements yaml.Unmarshaler, rejecting unknown keys, including
+those of the cookie section.
+
+
+```go
+func (c JWTValidatorConfig) Validate() error
+```
+Validate checks that JWTValidatorConfig is valid.
 
 
 
@@ -454,6 +505,9 @@ type T struct {
 	ConfigFiles Files                 `yaml:"filesystem_config_files,omitempty" doc:"other configuration files to search for and merge"`
 	Filesystems Filesystems           `yaml:"filesystems" doc:"the filesystem configurations to be analyzed, see Filesystem entries below"`
 	Logging     cmdutil.LoggingConfig `yaml:"logging,omitempty" doc:"logging configuration, it may be overridden by the --log-* command line flags"`
+	WebUI       WebUIConfig           `yaml:"webui,omitempty" doc:"web UI server configuration"`
+	JWTIssuer   JWTIssuerConfig       `yaml:"jwt_issuer,omitempty" doc:"JWT issuer configuration used by jwt issue"`
+	Keys        []string              `yaml:"keys,omitempty" doc:"paths to key files (keys.Info JSON/YAML or keystore files) loaded into the in-memory keystore"`
 }
 ```
 
@@ -555,6 +609,34 @@ func (t *T) Validate() error
 ```
 Validate validates the configuration and initializes derived state such as
 the disk usage calculator for each prefix.
+
+
+
+
+### Type WebUIConfig
+```go
+type WebUIConfig struct {
+	ListenAddress   string              `yaml:"listen_address,omitempty" doc:"address to listen on for the web UI, e.g. 127.0.0.1:8080"`
+	Reload          webassets.Config    `yaml:"reload,omitempty" doc:"development asset reload configuration"`
+	JWTVerification *JWTValidatorConfig `yaml:"jwt_verification,omitempty" doc:"JWT cookie verification configuration"`
+}
+```
+WebUIConfig configures the web UI HTTP server.
+
+### Methods
+
+```go
+func (c *WebUIConfig) UnmarshalYAML(node *yaml.Node) error
+```
+UnmarshalYAML implements yaml.Unmarshaler, rejecting unknown keys, including
+those of the reload section; the keys of jwt_verification are checked by
+JWTValidatorConfig.UnmarshalYAML.
+
+
+```go
+func (c WebUIConfig) Validate() error
+```
+Validate checks that WebUIConfig is valid.
 
 
 

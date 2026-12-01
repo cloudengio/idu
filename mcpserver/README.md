@@ -1,5 +1,4 @@
 # Package [cloudeng.io/cmd/idu/mcpserver](https://pkg.go.dev/cloudeng.io/cmd/idu/mcpserver?tab=doc)
-[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/mcpserver)](https://goreportcard.com/report/cloudeng.io/cmd/idu/mcpserver)
 
 ```go
 import cloudeng.io/cmd/idu/mcpserver

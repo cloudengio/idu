@@ -1,5 +1,4 @@
 # Package [cloudeng.io/cmd/idu/internal/cli](https://pkg.go.dev/cloudeng.io/cmd/idu/internal/cli?tab=doc)
-[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/internal/cli)](https://goreportcard.com/report/cloudeng.io/cmd/idu/internal/cli)
 
 ```go
 import cloudeng.io/cmd/idu/internal/cli
@@ -91,6 +90,15 @@ FmtCount formats count right-aligned with thousands separators.
 func FmtKiBytes(size int64) string
 ```
 FmtKiBytes formats size in KiB.
+
+### Func LoadKeyFiles
+```go
+func LoadKeyFiles(ctx context.Context, paths ...string) error
+```
+LoadKeyFiles reads each non-empty path (supporting comma-separated entries)
+into the InMemoryKeyStore in ctx. Each file may contain either a single
+keys.Info (JSON or YAML, as written by `idu jwt create`) or a keystore
+document (YAML or JSON).
 
 ### Func LogsToFileFor
 ```go
