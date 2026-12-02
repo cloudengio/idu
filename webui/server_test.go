@@ -56,9 +56,9 @@ func TestWebUIAPIUsageAndChildren(t *testing.T) {
 	)
 	h := srv.Handler()
 
-	var health map[string]string
+	var health webui.Health
 	rec := getJSON(t, h, "/api/v1/health", &health)
-	if rec.Code != http.StatusOK || health["status"] != "ok" || health["version"] != "test-1.0" {
+	if rec.Code != http.StatusOK || health.Status != "ok" || health.Version != "test-1.0" || health.CanExit {
 		t.Fatalf("unexpected health response: %d %+v", rec.Code, health)
 	}
 
@@ -116,7 +116,11 @@ func TestWebUIAPIBadRequests(t *testing.T) {
 	for _, path := range []string{
 		"/api/v1/usage?fs=nonesuch",
 		"/api/v1/usage?prefix=/not/within/any/configured/filesystem",
+		// A user or group is only valid with by=prefix.
 		"/api/v1/top?by=user&user=root&prefix=" + root,
+		"/api/v1/top?by=subtree&user=root&prefix=" + root,
+		"/api/v1/top?user=root&prefix=" + root,
+		"/api/v1/top?by=hotspot&user=root&prefix=" + root,
 		"/api/v1/top?by=nonesuch&prefix=" + root,
 		"/api/v1/children?metric=nonesuch&prefix=" + root,
 	} {
@@ -150,5 +154,32 @@ func TestWebUISPA(t *testing.T) {
 		if tc.sub != "" && !strings.Contains(r.Body.String(), tc.sub) {
 			t.Fatalf("GET %s: body missing %q", tc.path, tc.sub)
 		}
+	}
+}
+
+func TestWebUIExit(t *testing.T) {
+	// Without WithExit, exiting is not supported.
+	h := webui.NewServer(iduconfig.T{}).Handler()
+	if rec := postJSON(t, h, "/api/v1/exit", nil); rec.Code != http.StatusNotImplemented {
+		t.Errorf("got %d, want %d", rec.Code, http.StatusNotImplemented)
+	}
+
+	calls := 0
+	h = webui.NewServer(iduconfig.T{}, webui.WithExit(func() { calls++ })).Handler()
+	var health webui.Health
+	if rec := getJSON(t, h, "/api/v1/health", &health); rec.Code != http.StatusOK || !health.CanExit {
+		t.Fatalf("unexpected health response: %d %+v", rec.Code, health)
+	}
+	if rec := getJSON(t, h, "/api/v1/exit", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET: got %d, want %d", rec.Code, http.StatusMethodNotAllowed)
+	}
+	for range 2 {
+		rec := postJSON(t, h, "/api/v1/exit", nil)
+		if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"status":"exiting"`) {
+			t.Errorf("unexpected response: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if calls != 1 {
+		t.Errorf("exit called %d times, want 1", calls)
 	}
 }

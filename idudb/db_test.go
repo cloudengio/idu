@@ -380,7 +380,7 @@ func TestScanDBDeletePrefixSiblings(t *testing.T) {
 	if err := sdb.deletePrefix(ctx, "/a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sdb.deleteErrors(ctx, "/a"); err != nil {
+	if err := sdb.deleteErrorsBefore(ctx, "/a", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	// A delete must not be undone by a batched write that is still
@@ -681,8 +681,11 @@ func TestScanDBDeletePrefixAndErrorsPropagation(t *testing.T) {
 	}
 	fdb.deletePrefixErr = nil
 
+	if err := sdb.logError(ctx, "/x", time.Now(), []byte("oops")); err != nil {
+		t.Fatal(err)
+	}
 	fdb.deleteErrorErr = wantErr
-	if err := sdb.deleteErrors(ctx, "/x"); !errors.Is(err, wantErr) {
+	if err := sdb.deleteErrorsBefore(ctx, "/x", time.Now()); !errors.Is(err, wantErr) {
 		t.Errorf("DeleteError err = %v, want %v", err, wantErr)
 	}
 }

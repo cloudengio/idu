@@ -1,4 +1,5 @@
 # Package [cloudeng.io/cmd/idu/webui](https://pkg.go.dev/cloudeng.io/cmd/idu/webui?tab=doc)
+[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/webui)](https://goreportcard.com/report/cloudeng.io/cmd/idu/webui)
 
 ```go
 import cloudeng.io/cmd/idu/webui
@@ -198,6 +199,18 @@ type Filesystem struct {
 Filesystem describes a configured filesystem and its latest analysis status.
 
 
+### Type Health
+```go
+type Health struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+	// CanExit is true if POST /api/v1/exit is supported.
+	CanExit bool `json:"can_exit"`
+}
+```
+Health is the response to GET /api/v1/health.
+
+
 ### Type Option
 ```go
 type Option func(*options)
@@ -223,6 +236,14 @@ WithAssets sets the filesystem used to serve the frontend static assets.
 func WithDefaultFilesystem(name string) Option
 ```
 WithDefaultFilesystem sets the default filesystem by name or location.
+
+
+```go
+func WithExit(exit func()) Option
+```
+WithExit enables POST /api/v1/exit, which calls exit, once the response has
+been written, to ask the process serving the web UI to shut down. exit must
+not block waiting for the shutdown to complete.
 
 
 ```go

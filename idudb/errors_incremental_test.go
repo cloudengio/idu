@@ -21,11 +21,12 @@ import (
 )
 
 // lstatFaultFS fails Lstat for the files in fail and LevelScanner for the
-// directories in failDir.
+// directories in failDir, and calls onLstat, if set, for every Lstat.
 type lstatFaultFS struct {
 	filewalk.FS
 	fail    map[string]bool
 	failDir map[string]bool
+	onLstat func(path string)
 }
 
 var (
@@ -34,6 +35,9 @@ var (
 )
 
 func (f lstatFaultFS) Lstat(ctx context.Context, path string) (file.Info, error) {
+	if f.onLstat != nil {
+		f.onLstat(path)
+	}
 	if f.fail[path] {
 		return file.Info{}, errInjectedStat
 	}
@@ -55,6 +59,21 @@ func (s errLevelScanner) Scan(context.Context, int) bool { return false }
 func (s errLevelScanner) Contents() []filewalk.Entry     { return nil }
 func (s errLevelScanner) Err() error                     { return s.err }
 
+// logTestError records an error for key.
+func logTestError(ctx context.Context, t *testing.T, dbDir, key string) {
+	t.Helper()
+	db, err := openTestDB(ctx, dbDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.logError(ctx, key, time.Now(), []byte("injected")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func recordedErrors(ctx context.Context, t *testing.T, dbDir string) []string {
 	t.Helper()
 	rdb, err := openDatabase(ctx, dbDir, true)
@@ -75,8 +94,9 @@ func recordedErrors(ctx context.Context, t *testing.T, dbDir string) []string {
 
 // TestIncrementalScanKeepsErrors verifies that the errors recorded by a
 // previous analysis survive a subsequent incremental analysis in which
-// nothing has changed: the errors are deleted when the analysis starts and
-// must therefore be found, and recorded, again.
+// nothing has changed, or that is canceled: errors that are not found again
+// are deleted once an analysis completes and must therefore be found, and
+// recorded, again.
 func TestIncrementalScanKeepsErrors(t *testing.T) {
 	t.Run("level_scanner_fault", func(t *testing.T) {
 		runIncrementalScanKeepsErrors(t, true)
@@ -98,23 +118,12 @@ func runIncrementalScanKeepsErrors(t *testing.T, injectDirErr bool) {
 	}
 	want := []string{badFile}
 
-	noread := filepath.Join(root, "noread")
-	if err := os.Mkdir(noread, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	failDir := map[string]bool{}
-	if injectDirErr {
-		failDir[noread] = true
-	} else {
-		if err := os.Chmod(noread, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(noread, 0o755) })
-	}
+	noread, failDir := createUnreadableDir(t, root, injectDirErr)
 	want = append(want, noread)
 	sort.Strings(want)
 
 	fs := lstatFaultFS{FS: localfs.New(), fail: map[string]bool{badFile: true}, failDir: failDir}
+	analyzeCtx := ctx
 	analyze := func(target string, force bool) {
 		t.Helper()
 		db, err := openTestDB(ctx, dbDir)
@@ -125,7 +134,7 @@ func runIncrementalScanKeepsErrors(t *testing.T, injectDirErr bool) {
 		if force {
 			opts = append(opts, WithForce(true))
 		}
-		if err := NewAnalyzer(db, root, opts...).Analyze(ctx, target); err != nil {
+		if err := NewAnalyzer(db, root, opts...).Analyze(analyzeCtx, target); err != nil && analyzeCtx.Err() == nil {
 			t.Fatalf("Analyze: %v", err)
 		}
 		if err := db.LogAndClose(ctx, time.Now(), time.Now(), []byte("{}")); err != nil {
@@ -159,6 +168,28 @@ func runIncrementalScanKeepsErrors(t *testing.T, injectDirErr bool) {
 	analyze(root, true)
 	check("forced analysis")
 
+	// A canceled analysis retains all of the errors previously recorded,
+	// since it may not have reached the prefixes they were recorded for,
+	// even though the stale one would otherwise have been deleted.
+	stale := filepath.Join(root, "stale")
+	logTestError(ctx, t, dbDir, stale)
+	cctx, cancel := context.WithCancel(ctx)
+	fs.onLstat = func(path string) {
+		if path == sub {
+			cancel()
+		}
+	}
+	analyzeCtx = cctx
+	analyze(root, true)
+	analyzeCtx, fs.onLstat = ctx, nil
+	withStale := slices.Sorted(slices.Values(append(slices.Clone(want), stale)))
+	if got := recordedErrors(ctx, t, dbDir); !slices.Equal(got, withStale) {
+		t.Errorf("canceled analysis: got errors for %v, want %v", got, withStale)
+	}
+	// A complete analysis deletes the stale error.
+	analyze(root, false)
+	check("complete analysis after a canceled one")
+
 	size, _, bytesBefore := storedFile(ctx, t, dbDir, sub, "bad")
 	if size != -1 {
 		t.Errorf("a file that can't be stat'ed should not be stored")
@@ -174,4 +205,25 @@ func runIncrementalScanKeepsErrors(t *testing.T, injectDirErr bool) {
 	if size != 1 || bytesAfter != bytesBefore+1 {
 		t.Errorf("got size %v, summary bytes %v, want 1, %v", size, bytesAfter, bytesBefore+1)
 	}
+}
+
+// createUnreadableDir creates a directory beneath root that can't be read,
+// either by injecting an error via the returned map of directories to fail
+// or by removing all permissions from it.
+func createUnreadableDir(t *testing.T, root string, injectDirErr bool) (string, map[string]bool) {
+	t.Helper()
+	noread := filepath.Join(root, "noread")
+	if err := os.Mkdir(noread, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failDir := map[string]bool{}
+	if injectDirErr {
+		failDir[noread] = true
+		return noread, failDir
+	}
+	if err := os.Chmod(noread, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(noread, 0o755) })
+	return noread, failDir
 }

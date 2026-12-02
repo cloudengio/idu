@@ -7,10 +7,12 @@ package webui_test
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,10 +77,11 @@ func TestWebUIJWTAuth(t *testing.T) {
 	}
 
 	cmd := cliwebui.New(env)
+	var exits atomic.Int32
 	handler, err := cmd.BuildHandlerForTest(ctx, &cliwebui.Flags{
 		VerifyJWT:   true,
 		OpenTimeout: time.Second,
-	}, "127.0.0.1:8080")
+	}, "127.0.0.1:8080", func() { exits.Add(1) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,5 +155,58 @@ func TestWebUIJWTAuth(t *testing.T) {
 	}
 	if csp := authRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Errorf("unexpected Content-Security-Policy: %q", csp)
+	}
+
+	checkExitRequiresAuth(t, handler, cookies[0], &exits)
+}
+
+// checkExitRequiresAuth verifies that exiting requires a valid JWT cookie
+// and a same-origin request.
+func checkExitRequiresAuth(t *testing.T, handler http.Handler, cookie *http.Cookie, exits *atomic.Int32) {
+	t.Helper()
+	exitReq := func(c *http.Cookie, fetchSite string) int {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/v1/exit", nil)
+		req.Host = "127.0.0.1:8080"
+		req.RemoteAddr = "127.0.0.1:12345"
+		if c != nil {
+			req.AddCookie(c)
+		}
+		if fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", fetchSite)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := exitReq(nil, "same-origin"); code != http.StatusUnauthorized {
+		t.Errorf("exit without a cookie: got %d, want %d", code, http.StatusUnauthorized)
+	}
+	if code := exitReq(cookie, "cross-site"); code != http.StatusForbidden {
+		t.Errorf("cross-site exit: got %d, want %d", code, http.StatusForbidden)
+	}
+	if n := exits.Load(); n != 0 {
+		t.Fatalf("exit called %d times by rejected requests", n)
+	}
+	if code := exitReq(cookie, "same-origin"); code != http.StatusAccepted {
+		t.Errorf("exit: got %d, want %d", code, http.StatusAccepted)
+	}
+	if n := exits.Load(); n != 1 {
+		t.Errorf("exit called %d times, want 1", n)
+	}
+}
+
+func TestBrowserURL(t *testing.T) {
+	for _, tc := range []struct {
+		addr *net.TCPAddr
+		want string
+	}{
+		{&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080}, "http://127.0.0.1:8080/"},
+		{&net.TCPAddr{IP: net.IPv4zero, Port: 8080}, "http://127.0.0.1:8080/"},
+		{&net.TCPAddr{IP: net.IPv6unspecified, Port: 9000}, "http://[::1]:9000/"},
+		{&net.TCPAddr{IP: net.IPv6loopback, Port: 9000}, "http://[::1]:9000/"},
+	} {
+		if got := cliwebui.BrowserURLForTest(tc.addr); got != tc.want {
+			t.Errorf("%v: got %v, want %v", tc.addr, got, tc.want)
+		}
 	}
 }

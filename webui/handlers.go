@@ -123,11 +123,37 @@ type ErrorsResult struct {
 	More   bool         `json:"more"`
 }
 
+// Health is the response to GET /api/v1/health.
+type Health struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+	// CanExit is true if POST /api/v1/exit is supported.
+	CanExit bool `json:"can_exit"`
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{
-		"status":  "ok",
-		"version": s.opts.version,
+	writeJSON(w, http.StatusOK, Health{
+		Status:  "ok",
+		Version: s.opts.version,
+		CanExit: s.opts.exit != nil,
 	})
+}
+
+// handleExit asks the process serving the web UI to shut down. Any running
+// analysis is canceled, and waited for, as part of that shutdown.
+func (s *Server) handleExit(w http.ResponseWriter, _ *http.Request) {
+	if s.opts.exit == nil {
+		writeError(w, http.StatusNotImplemented, "exiting is not supported by this server")
+		return
+	}
+	s.analyze.mu.Lock()
+	running := s.analyze.running
+	s.analyze.mu.Unlock()
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "exiting", "analysis_canceled": running})
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	s.exitOnce.Do(s.opts.exit)
 }
 
 func (s *Server) handleFilesystems(w http.ResponseWriter, r *http.Request) {

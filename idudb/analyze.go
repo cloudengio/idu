@@ -58,7 +58,7 @@ type ScanProgress interface {
 
 // The phases of an analysis, others may be reported.
 const (
-	PhaseDeleteErrors   = "deleting the errors recorded by the previous analysis"
+	PhaseDeleteErrors   = "deleting the errors that are no longer found"
 	PhaseScan           = "scanning the filesystem"
 	PhaseFlushSummaries = "flushing the rewritten summaries"
 	PhaseFlush          = "flushing the database"
@@ -165,7 +165,10 @@ func sameRoot(goos, a, b string) bool {
 
 // Analyze scans target, which must be the root or a prefix beneath it,
 // and updates the database accordingly. Any errors previously recorded for
-// target and its descendants are deleted before the scan starts. The
+// target and its descendants that were not encountered again are deleted
+// once the scan has completed; if the scan is canceled or fails they are
+// retained, since the prefixes they were recorded for may not have been
+// scanned again. The
 // precomputed summaries are only marked as consistent with the current
 // configuration once the entire root has been scanned successfully.
 // Analyze returns when all filesystem and database operations have
@@ -174,12 +177,6 @@ func (a *Analyzer) Analyze(ctx context.Context, target string) error {
 	// The phases of the analysis, and of any subsequent maintenance by
 	// LogAndClose, are reported to the analysis's progress.
 	a.db.progress = a.opts.progress
-	done := a.db.startPhase(ctx, PhaseDeleteErrors)
-	err := a.db.deleteErrors(ctx, target)
-	done()
-	if err != nil {
-		return fmt.Errorf("DeleteErrors: %v", err)
-	}
 	w := &walker{
 		root:      a.root,
 		db:        a.db,
@@ -218,9 +215,7 @@ func (a *Analyzer) Analyze(ctx context.Context, target string) error {
 	}
 
 	errs := errors.M{}
-	done = a.db.startPhase(ctx, PhaseScan)
-	errs.Append(w.fw.Walk(ctx, target))
-	done()
+	errs.Append(a.scan(ctx, w, target))
 	// Summaries are only known to be consistent with the current configuration
 	// once the entire prefix has been scanned without interruption.
 	if errs.Err() == nil && ctx.Err() == nil && sameRoot(runtime.GOOS, target, a.root) {
@@ -235,7 +230,7 @@ func (a *Analyzer) Analyze(ctx context.Context, target string) error {
 	}
 	// Persist all of the changes before reporting that they are done,
 	// regardless of any errors or cancelation.
-	done = a.db.startPhase(ctx, PhaseFlush)
+	done := a.db.startPhase(ctx, PhaseFlush)
 	if err := a.db.db.Flush(context.WithoutCancel(ctx)); err != nil {
 		errs.Append(err)
 		if scanErr == nil {
@@ -245,6 +240,26 @@ func (a *Analyzer) Analyze(ctx context.Context, target string) error {
 	done()
 	errs.Append(obs.ScanDone(ctx, scanErr))
 	return errs.Err()
+}
+
+// scan walks target and then, if the walk completed, deletes the errors
+// recorded for target and its descendants that were not encountered again:
+// all errors found are logged afresh, and hence those logged before the
+// walk started are stale.
+func (a *Analyzer) scan(ctx context.Context, w *walker, target string) error {
+	start := time.Now()
+	done := a.db.startPhase(ctx, PhaseScan)
+	err := w.fw.Walk(ctx, target)
+	done()
+	if err != nil || ctx.Err() != nil {
+		return err
+	}
+	done = a.db.startPhase(ctx, PhaseDeleteErrors)
+	defer done()
+	if err := a.db.deleteErrorsBefore(ctx, target, start); err != nil {
+		return fmt.Errorf("DeleteErrors: %w", err)
+	}
+	return nil
 }
 
 // observer returns the Observer, if any, to be notified of all changes,

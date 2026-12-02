@@ -10,7 +10,10 @@ import (
 )
 
 // BuildHandlerForTest exposes buildHandler for integration tests.
-func (c *Commands) BuildHandlerForTest(ctx context.Context, fl *Flags, addr string) (http.Handler, error) {
-	_, h, err := c.buildHandler(ctx, c.env.Config, fl, addr)
+func (c *Commands) BuildHandlerForTest(ctx context.Context, fl *Flags, addr string, exit func()) (http.Handler, error) {
+	_, h, err := c.buildHandler(ctx, c.env.Config, fl, addr, exit)
 	return h, err
 }
+
+// BrowserURLForTest exposes browserURL.
+var BrowserURLForTest = browserURL
