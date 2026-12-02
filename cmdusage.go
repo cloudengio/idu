@@ -27,6 +27,8 @@
 //	          reports - generate and manage reports.
 //	           config - show the configuration, and its documentation.
 //	         database - database management commands.
+//	            webui - serve a read-only web UI and REST API for exploring the configured filesystems, secured with a JWT cookie.
+//	              jwt - manage Ed25519 signing keys and issue JWT authentication cookies for the web UI.
 //
 // global flags: [--config= --fs= --gcpercent=50 --http= --log-file= --log-format=json --log-level=0 --log-source-code=false --log-tempfile= --profile= --units=decimal]
 //
@@ -54,9 +56,9 @@
 //	-log-source-code
 //	  include source code file and line number in logs
 //	-log-tempfile string
-//	  create a unique log file from this os.CreateTemp pattern, eg. myapp-*.log,
-//	  in os.TempDir unless the pattern includes a directory, which is created
-//	  if needed. Mutually exclusive with log-file
+//	  create a unique log file from this mktemp pattern, eg. myapp-XXXXXX.log,
+//	  in the temporary directory unless the pattern includes a directory, which
+//	  is created if needed. Mutually exclusive with log-file
 //	-profile value
 //	  write a profile on exit; the format is <profile-name>:<file> and the
 //	  flag may be repeated to request multiple profile types, use cpu to request

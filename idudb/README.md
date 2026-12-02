@@ -20,7 +20,7 @@ each method, see cloudeng.io/logging/ctxlog.
 ### PhaseDeleteErrors, PhaseScan, PhaseFlushSummaries, PhaseFlush, PhaseLinks, PhaseSubtrees, PhaseRefreshTopN, PhaseRebuildTopN, PhaseWriteTopN, PhaseMissingLinks, PhaseCompact, PhaseValueLogGC
 ```go
 const (
-	PhaseDeleteErrors   = "deleting the errors recorded by the previous analysis"
+	PhaseDeleteErrors   = "deleting the errors that are no longer found"
 	PhaseScan           = "scanning the filesystem"
 	PhaseFlushSummaries = "flushing the rewritten summaries"
 	PhaseFlush          = "flushing the database"

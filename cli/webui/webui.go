@@ -36,6 +36,7 @@ type Flags struct {
 	KeyFile     string        `subcmd:"key-file,,comma-separated key files to load into the keystore"`
 	OpenTimeout time.Duration `subcmd:"open-timeout,5s,how long a request waits for a locked database"`
 	ReloadDir   string        `subcmd:"reload-dir,,directory to reload frontend assets from during development"`
+	OpenBrowser bool          `subcmd:"open-browser,true,open the web UI in the default browser"`
 }
 
 // Commands implements the `idu webui` command.
@@ -67,7 +68,14 @@ func (c *Commands) Serve(ctx context.Context, values any, _ []string) error {
 	if !isLoopbackAddress(addr) {
 		ctxlog.Warn(ctx, "the web UI only accepts requests from loopback addresses", "address", addr)
 	}
-	uiSrv, handler, err := c.buildHandler(ctx, cfg, fl, addr)
+	// The web UI's exit button cancels ctx, which shuts the server down.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	exit := func() {
+		ctxlog.Info(ctx, "exit requested from the web UI")
+		cancel()
+	}
+	uiSrv, handler, err := c.buildHandler(ctx, cfg, fl, addr, exit)
 	if err != nil {
 		return err
 	}
@@ -81,13 +89,37 @@ func (c *Commands) Serve(ctx context.Context, values any, _ []string) error {
 	}
 	defer func() { _ = ln.Close() }()
 
-	_, _ = fmt.Fprintf(c.stderr, "idu webui listening on http://%s\n", ln.Addr().String())
+	url := browserURL(ln.Addr())
+	_, _ = fmt.Fprintf(c.stderr, "idu webui listening on %s\n", url)
+	if fl.OpenBrowser {
+		if err := webapp.OpenLink(url); err != nil {
+			ctxlog.Warn(ctx, "failed to open browser", "url", url, "error", err)
+		}
+	}
 
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return webapp.ServeWithShutdown(ctx, ln, srv, 2*time.Second)
+}
+
+// browserURL returns the URL for the web UI listening on addr. An
+// unspecified address, eg. 0.0.0.0 or [::], is replaced with the loopback
+// address since the web UI only accepts requests from loopback clients.
+func browserURL(addr net.Addr) string {
+	host, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return "http://" + addr.String() + "/"
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		if ip.To4() != nil {
+			host = "127.0.0.1"
+		} else {
+			host = "::1"
+		}
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/"
 }
 
 // isLoopbackAddress reports whether addr's host is a loopback address or
@@ -116,7 +148,7 @@ var securityHeaders = map[string]string{
 	"Cache-Control":                "no-store",
 }
 
-func (c *Commands) buildHandler(ctx context.Context, cfg iduconfig.T, fl *Flags, addr string) (*webui.Server, http.Handler, error) {
+func (c *Commands) buildHandler(ctx context.Context, cfg iduconfig.T, fl *Flags, addr string, exit func()) (*webui.Server, http.Handler, error) {
 	logger := ctxlog.Logger(ctx)
 	assetOpts := cfg.WebUI.Reload.Options()
 	if fl.ReloadDir != "" {
@@ -132,6 +164,7 @@ func (c *Commands) buildHandler(ctx context.Context, cfg iduconfig.T, fl *Flags,
 		webui.WithDefaultFilesystem(c.env.FS),
 		webui.WithVersion(buildVersion()),
 		webui.WithLogger(logger),
+		webui.WithExit(exit),
 	)
 
 	host, _, err := net.SplitHostPort(addr)

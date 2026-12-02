@@ -232,13 +232,36 @@ func (sdb *DB) deletePrefix(ctx context.Context, prefix string) error {
 	return sdb.db.DeleteSubtrees(ctx, exactKey, childPrefix)
 }
 
-// deleteErrors deletes the errors logged for prefix and all of the prefixes
-// beneath it, but not for siblings that share it as a string prefix.
-func (sdb *DB) deleteErrors(ctx context.Context, prefix string) error {
-	if err := sdb.db.DeleteError(ctx, prefix); err != nil {
+// deleteErrorsBefore deletes the errors logged before t for prefix and all
+// of the prefixes beneath it, but not for siblings that share it as a
+// string prefix. Errors are written synchronously, so any logged since t
+// are visible here and are retained.
+func (sdb *DB) deleteErrorsBefore(ctx context.Context, prefix string, t time.Time) error {
+	var stale []string
+	collect := func(start string, match func(string) bool) error {
+		return sdb.db.VisitErrors(ctx, start, func(_ context.Context, key string, when time.Time, _ []byte) bool {
+			if !match(key) {
+				return false
+			}
+			if when.Before(t) {
+				stale = append(stale, key)
+			}
+			return true
+		})
+	}
+	if err := collect(prefix, func(k string) bool { return k == prefix }); err != nil {
 		return err
 	}
-	return sdb.db.DeleteErrors(ctx, sdb.childPrefix(prefix))
+	child := sdb.childPrefix(prefix)
+	if err := collect(child, func(k string) bool { return strings.HasPrefix(k, child) }); err != nil {
+		return err
+	}
+	for _, key := range stale {
+		if err := sdb.db.DeleteError(ctx, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (sdb *DB) getPrefixInfo(ctx context.Context, key string, pi *prefixinfo.T) (bool, error) {

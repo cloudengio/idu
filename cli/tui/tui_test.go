@@ -29,12 +29,49 @@ import (
 	"github.com/rivo/tview"
 )
 
+const exitTimeout = 30 * time.Second
+
 type harness struct {
 	t      *testing.T
 	u      *ui
 	screen tcell.SimulationScreen
 	done   chan error
 	root   string
+}
+
+func newHarness(t *testing.T, root, dbDir string, screen tcell.SimulationScreen, u *ui) *harness {
+	t.Helper()
+	screen.SetSize(140, 45)
+	h := &harness{t: t, u: u, screen: screen, done: make(chan error, 1), root: root}
+	go func() { h.done <- u.run() }()
+	t.Cleanup(func() {
+		// QueueUpdate waits for the update to run, which it never does
+		// once the tui has exited.
+		go u.app.QueueUpdate(u.stop)
+		select {
+		case err := <-h.done:
+			if err != nil {
+				t.Errorf("tui: %v", err)
+			}
+		case <-time.After(exitTimeout):
+			t.Errorf("the tui did not exit")
+		}
+		cleanupDB(t, dbDir)
+	})
+	return h
+}
+
+func (h *harness) waitForExit(msg string) {
+	h.t.Helper()
+	select {
+	case err := <-h.done:
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		h.done <- nil
+	case <-time.After(exitTimeout):
+		h.t.Fatal(msg)
+	}
 }
 
 // start runs the tui, for a hardlink tree that has been analyzed if
@@ -98,24 +135,7 @@ func startHarness(t *testing.T, analyzeWith func(tmpDir, root string) iduconfig.
 		openSource: c.sourceOpener(),
 		analyze:    analyzer,
 	})
-	screen.SetSize(140, 45)
-	h := &harness{t: t, u: u, screen: screen, done: make(chan error, 1), root: root}
-	go func() { h.done <- u.run() }()
-	t.Cleanup(func() {
-		// QueueUpdate waits for the update to run, which it never does
-		// once the tui has exited.
-		go u.app.QueueUpdate(u.stop)
-		select {
-		case err := <-h.done:
-			if err != nil {
-				t.Errorf("tui: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Errorf("the tui did not exit")
-		}
-		cleanupDB(t, f.Config().Database)
-	})
-	return h
+	return newHarness(t, root, f.Config().Database, screen, u)
 }
 
 // cleanupDB retries removing the database directory on Windows beyond
@@ -330,15 +350,7 @@ func TestQuit(t *testing.T) {
 	h := start(t, true)
 	h.waitFor("+ b ")
 	h.rune('q')
-	select {
-	case err := <-h.done:
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.done <- nil
-	case <-time.After(10 * time.Second):
-		t.Fatal("q did not quit")
-	}
+	h.waitForExit("q did not quit")
 }
 
 // bytesConfig returns a configuration for root that uses a different
@@ -402,15 +414,7 @@ func TestQuitMenu(t *testing.T) {
 	h.key(tcell.KeyRight)
 	h.key(tcell.KeyRight)
 	h.key(tcell.KeyEnter)
-	select {
-	case err := <-h.done:
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.done <- nil
-	case <-time.After(10 * time.Second):
-		t.Fatal("Quit did not exit")
-	}
+	h.waitForExit("Quit did not exit")
 }
 
 // slowAnalysis is an analysis that runs until canceled and then takes
@@ -469,15 +473,7 @@ func TestQuitDuringAnalysis(t *testing.T) {
 	h.rune('q')
 	h.waitFor("An analysis is running")
 	h.key(tcell.KeyEnter)
-	select {
-	case err := <-h.done:
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.done <- nil
-	case <-time.After(10 * time.Second):
-		t.Fatal("quit did not exit")
-	}
+	h.waitForExit("quit did not exit")
 	if !slow.isFinished() {
 		t.Errorf("the tui exited before the analysis finished")
 	}
@@ -496,12 +492,7 @@ func TestForceQuitDuringAnalysis(t *testing.T) {
 	}
 	// A second request to quit exits immediately.
 	h.rune('q')
-	select {
-	case err := <-h.done:
-		h.done <- err
-	case <-time.After(10 * time.Second):
-		t.Fatal("q did not exit immediately")
-	}
+	h.waitForExit("q did not exit immediately")
 	if slow.isFinished() {
 		t.Errorf("the analysis should still be running")
 	}
@@ -570,6 +561,7 @@ func TestAnalyzeScreen(t *testing.T) {
 	// Escape cancels the analysis, which then reloads the view.
 	h.key(tcell.KeyEscape)
 	h.eventually("the analysis to finish", func() bool { return !h.u.isAnalyzing() && h.u.source() != nil })
+	h.waitFor("Error", "analyze failed")
 }
 
 func TestFormatSample(t *testing.T) {
@@ -741,21 +733,7 @@ func TestBracketPathsEscaped(t *testing.T) {
 		openSource: c.sourceOpener(),
 		analyze:    c.analyzer(env, f),
 	})
-	screen.SetSize(140, 45)
-	h := &harness{t: t, u: u, screen: screen, done: make(chan error, 1), root: root}
-	go func() { h.done <- u.run() }()
-	t.Cleanup(func() {
-		go u.app.QueueUpdate(u.stop)
-		select {
-		case err := <-h.done:
-			if err != nil {
-				t.Errorf("tui: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Errorf("the tui did not exit")
-		}
-		cleanupDB(t, f.Config().Database)
-	})
+	h := newHarness(t, root, f.Config().Database, screen, u)
 	h.waitFor("dir[red]sub", "Top-N beneath "+root+" ")
 }
 

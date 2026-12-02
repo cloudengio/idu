@@ -47,6 +47,7 @@ type options struct {
 	version     string
 	logger      *slog.Logger
 	analyzer    AnalyzeRunner
+	exit        func()
 }
 
 // WithAssets sets the filesystem used to serve the frontend static assets.
@@ -92,6 +93,15 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
+// WithExit enables POST /api/v1/exit, which calls exit, once the response
+// has been written, to ask the process serving the web UI to shut down.
+// exit must not block waiting for the shutdown to complete.
+func WithExit(exit func()) Option {
+	return func(o *options) {
+		o.exit = exit
+	}
+}
+
 // Server serves the idu web UI and JSON API.
 type Server struct {
 	cfg     iduconfig.T
@@ -102,6 +112,7 @@ type Server struct {
 
 	analyze   analyzeState
 	analyzeWG sync.WaitGroup
+	exitOnce  sync.Once
 }
 
 // NewServer constructs a Server for cfg.
@@ -138,6 +149,7 @@ func (s *Server) APIHandler() http.Handler {
 	mux.HandleFunc("GET /analyze/status", s.handleAnalyzeStatus)
 	mux.HandleFunc("POST /analyze/start", s.handleAnalyzeStart)
 	mux.HandleFunc("POST /analyze/cancel", s.handleAnalyzeCancel)
+	mux.HandleFunc("POST /exit", s.handleExit)
 	return mux
 }
 

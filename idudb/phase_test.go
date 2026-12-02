@@ -54,13 +54,13 @@ func TestPhases(t *testing.T) {
 	// the recursive totals, from all of the summaries.
 	topn := WithTopN(2, 3, 1, 2)
 	got := analyze(topn)
-	want := []string{PhaseDeleteErrors, PhaseScan, PhaseFlush, PhaseRebuildTopN, PhaseValueLogGC}
+	want := []string{PhaseScan, PhaseDeleteErrors, PhaseFlush, PhaseRebuildTopN, PhaseValueLogGC}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 	// Subsequent ones update them incrementally.
 	got = analyze(topn)
-	want = []string{PhaseDeleteErrors, PhaseScan, PhaseFlush, PhaseLinks, PhaseSubtrees, PhaseWriteTopN, PhaseValueLogGC}
+	want = []string{PhaseScan, PhaseDeleteErrors, PhaseFlush, PhaseLinks, PhaseSubtrees, PhaseWriteTopN, PhaseValueLogGC}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}

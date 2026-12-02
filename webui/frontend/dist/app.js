@@ -701,6 +701,28 @@ document.querySelectorAll(".topn-tab").forEach((btn) => {
   });
 });
 
+async function exitIdu() {
+  const btn = el("exit-btn");
+  btn.disabled = true;
+  try {
+    const res = await apiPost("/exit", {});
+    stopAnalyzePolling();
+    document.querySelectorAll("button, select").forEach((b) => { b.disabled = true; });
+    btn.textContent = "Exited";
+    showBanner(`idu has exited${res.analysis_canceled ? " and the running analysis was canceled" : ""}. You can close this window.`);
+  } catch (err) {
+    btn.disabled = false;
+    showBanner(err.message);
+  }
+}
+
+el("exit-btn").addEventListener("click", exitIdu);
+
+// The exit button is only shown if the server supports exiting.
+apiGet("/health", {}, { quiet: true })
+  .then((h) => { el("exit-btn").hidden = !h.can_exit; })
+  .catch(() => {});
+
 el("analyze-run-btn").addEventListener("click", () => startAnalyze(false));
 el("analyze-cancel-btn").addEventListener("click", cancelAnalyze);
 

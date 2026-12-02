@@ -372,15 +372,16 @@ func TestScanDBDeletePrefixSiblings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	errAt := time.Now()
 	for _, key := range []string{"/a", "/a/b", "/a-b", "/ab"} {
-		if err := sdb.logError(ctx, key, time.Now(), []byte("oops")); err != nil {
+		if err := sdb.logError(ctx, key, errAt, []byte("oops")); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := sdb.deletePrefix(ctx, "/a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sdb.deleteErrors(ctx, "/a"); err != nil {
+	if err := sdb.deleteErrorsBefore(ctx, "/a", errAt.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	// A delete must not be undone by a batched write that is still
@@ -681,8 +682,12 @@ func TestScanDBDeletePrefixAndErrorsPropagation(t *testing.T) {
 	}
 	fdb.deletePrefixErr = nil
 
+	errAt := time.Now()
+	if err := sdb.logError(ctx, "/x", errAt, []byte("oops")); err != nil {
+		t.Fatal(err)
+	}
 	fdb.deleteErrorErr = wantErr
-	if err := sdb.deleteErrors(ctx, "/x"); !errors.Is(err, wantErr) {
+	if err := sdb.deleteErrorsBefore(ctx, "/x", errAt.Add(time.Second)); !errors.Is(err, wantErr) {
 		t.Errorf("DeleteError err = %v, want %v", err, wantErr)
 	}
 }
