@@ -66,7 +66,7 @@ func logTestError(ctx context.Context, t *testing.T, dbDir, key string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.logError(ctx, key, time.Now(), []byte("injected")); err != nil {
+	if err := db.logError(ctx, key, time.Now().Add(-time.Second), []byte("injected")); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(ctx); err != nil {
