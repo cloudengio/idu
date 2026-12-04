@@ -12,9 +12,14 @@ import (
 	"cloudeng.io/cmd/idu/internal/cli"
 )
 
-// NewForTest returns Commands writing stdout to w.
-func NewForTest(env *cli.Env, w io.Writer) *Commands {
-	return &Commands{env: env, stdout: w}
+// NewForTest returns Commands writing stdout to out and stderr to errOut.
+func NewForTest(env *cli.Env, out io.Writer) *Commands {
+	return &Commands{env: env, stdout: out, stderr: io.Discard}
+}
+
+// NewWithStderrForTest returns Commands writing stdout to out and stderr to errOut.
+func NewWithStderrForTest(env *cli.Env, out, errOut io.Writer) *Commands {
+	return &Commands{env: env, stdout: out, stderr: errOut}
 }
 
 // OneShotHandlerForTest exposes oneShotHandler.

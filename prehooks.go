@@ -44,7 +44,7 @@ func setDefaultPreHooks(cmdSet *subcmd.CommandSetYAML) {
 	cmdSet.Set("config", "show").MustSetPreHooks(configHook(false))
 	cmdSet.Set("expression-syntax").MustSetPreHooks()
 	cmdSet.Set("completions").MustSetPreHooks()
-	cmdSet.Set("jwt", "create").MustSetPreHooks()
+	cmdSet.Set("jwt", "create").MustSetPreHooks(preHooks(configHook(true))...)
 	withKeys := append(preHooks(configHook(true)), keysHook)
 	cmdSet.Set("jwt", "issue").MustSetPreHooks(withKeys...)
 	cmdSet.Set("webui").MustSetPreHooks(withKeys...)

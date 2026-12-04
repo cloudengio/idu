@@ -1,4 +1,5 @@
 # Package [cloudeng.io/cmd/idu/internal/cli](https://pkg.go.dev/cloudeng.io/cmd/idu/internal/cli?tab=doc)
+[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/internal/cli)](https://goreportcard.com/report/cloudeng.io/cmd/idu/internal/cli)
 
 ```go
 import cloudeng.io/cmd/idu/internal/cli
@@ -95,10 +96,11 @@ FmtKiBytes formats size in KiB.
 ```go
 func LoadKeyFiles(ctx context.Context, paths ...string) error
 ```
-LoadKeyFiles reads each non-empty path (supporting comma-separated entries)
-into the InMemoryKeyStore in ctx. Each file may contain either a single
-keys.Info (JSON or YAML, as written by `idu jwt create`) or a keystore
-document (YAML or JSON).
+LoadKeyFiles reads each non-empty entry into the InMemoryKeyStore in ctx.
+Each entry may be an inline keys.Info/keystore JSON or YAML document,
+or a comma-separated list of paths to files containing a single keys.Info
+(JSON or YAML, as written by `idu jwt create`) or a keystore document (YAML
+or JSON).
 
 ### Func LogsToFileFor
 ```go
@@ -116,12 +118,47 @@ LookupFSFor locates the configuration for the filesystem named fsName,
 which may be empty if only one is configured, and the location within it
 specified by prefix.
 
+### Func LoopbackURL
+```go
+func LoopbackURL(addr string, tlsEnabled bool) string
+```
+LoopbackURL formats addr as an http or https base URL ending in "/",
+replacing an empty or unspecified host (0.0.0.0 or ::) with 127.0.0.1 or
+::1.
+
+### Func MergeTLSCertConfig
+```go
+func MergeTLSCertConfig(cfg iduconfig.TLSCertConfig, flags TLSCertFlags) iduconfig.TLSCertConfig
+```
+MergeTLSCertConfig returns cfg with non-empty fields from flags applied.
+Because TLSCertFlags defaults TLSPolicy to strict, transitional in flags
+overrides cfg and strict/empty in flags fills an unset policy in cfg.
+If flags.SelfSignedTLS is true, cfg.SelfSigned is enabled.
+
+### Func NewServerTLSConfig
+```go
+func NewServerTLSConfig(ctx context.Context, cfg iduconfig.TLSCertConfig, hosts ...string) (*tls.Config, error)
+```
+NewServerTLSConfig builds a server *tls.Config from cfg using either
+cert_file/key_file or, when cfg.SelfSigned or cfg.SelfSignedCache is set,
+webapp.TLSConfigUsingSelfSignedCert (defaulting SelfSignedAlgorithm to
+webapp.SelfSignedKeyMLDSA65). If cfg.TLSPolicy is empty, it defaults to
+webapp.TLSPolicyStrict. It installs webapp.LogNonStrictClients and returns
+(nil, nil) when neither cert/key files nor self-signed TLS are configured.
+
 ### Func PrefixArg
 ```go
 func PrefixArg(args []string) string
 ```
 PrefixArg returns the optional <prefix> argument, or the empty string,
 which refers to the root of the filesystem, if it was not supplied.
+
+### Func ServeHTTPOrTLS
+```go
+func ServeHTTPOrTLS(ctx context.Context, ln net.Listener, srv *http.Server, grace time.Duration) error
+```
+ServeHTTPOrTLS runs srv on ln until ctx is canceled, using TLS when
+srv.TLSConfig is non-nil.
 
 ### Func SquashCanceled
 ```go
@@ -301,6 +338,20 @@ NewLogger creates a logger for cfg, overridden by any of the logging flags
 that are set.
 
 
+
+
+### Type TLSCertFlags
+```go
+type TLSCertFlags struct {
+	CertFile            string                        `subcmd:"tls-cert,,tls certificate file"`
+	KeyFile             string                        `subcmd:"tls-key,,tls private key file"`
+	TLSPolicy           webapp.TLSPolicy              `subcmd:"tls-policy,strict,'tls policy, one of transitional or strict, strict requires post-quantum or P-384 key exchange'"`
+	SelfSignedTLS       bool                          `subcmd:"tls-self-signed,false,serve HTTPS using a self-signed certificate"`
+	SelfSignedAlgorithm webapp.SelfSignedKeyAlgorithm `subcmd:"tls-self-signed-algorithm,,'key algorithm for self-signed TLS certificates (ecdsa-p256, ecdsa-p384, ed25519, rsa-2048, rsa-4096, mldsa44, mldsa65, mldsa87; defaults to mldsa65)'"`
+}
+```
+TLSCertFlags are the CLI flags for configuring TLS certificates and policy
+in idu, defaulting tls-policy to strict.
 
 
 

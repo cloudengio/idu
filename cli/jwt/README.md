@@ -1,4 +1,5 @@
 # Package [cloudeng.io/cmd/idu/cli/jwt](https://pkg.go.dev/cloudeng.io/cmd/idu/cli/jwt?tab=doc)
+[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/cli/jwt)](https://goreportcard.com/report/cloudeng.io/cmd/idu/cli/jwt)
 
 ```go
 import cloudeng.io/cmd/idu/cli/jwt
@@ -29,8 +30,11 @@ New returns Commands for env.
 ```go
 func (c *Commands) Create(ctx context.Context, values any, _ []string) error
 ```
-Create generates a new Ed25519 key pair and writes the private and public
-key files in cloudeng.io/cmdutil/keys.Info JSON format.
+Create generates a new signing key pair using jwt_issuer.jwt_signing_key
+and jwt_issuer.jwt_algorithm (defaulting to ML-DSA-44 so the signed JWT fits
+inside the 4096-byte browser cookie limit) from the configuration file and
+writes the private and public key files in cloudeng.io/cmdutil/keys.Info
+JSON format.
 
 
 ```go
@@ -45,29 +49,29 @@ an ephemeral (or fixed) URL path.
 ### Type CreateFlags
 ```go
 type CreateFlags struct {
-	User           string `subcmd:"user,,user associated with the signing key"`
-	ID             string `subcmd:"id,,key identifier"`
 	PrivateKeyFile string `subcmd:"private-key,,file to write the private signing key JSON to"`
 	PublicKeyFile  string `subcmd:"public-key,,file to write the public verification key JSON to"`
+	Update         bool   `subcmd:"update,false,overwrite existing private and public key files"`
 }
 ```
-CreateFlags are the flags for `idu jwt create`.
+CreateFlags are the flags for `idu jwt create`. Key identity and algorithm
+are read from jwt_issuer in the configuration file.
 
 
 ### Type IssueFlags
 ```go
 type IssueFlags struct {
-	Address       string `subcmd:"address,127.0.0.1:0,address to listen on for the JWT issuer"`
-	Subject       string `subcmd:"subject,,JWT subject claim (defaults to current OS user)"`
-	SigningKey    string `subcmd:"signing-key,,key spec (user:id or id) overriding jwt_issuer.signing_key"`
-	KeyFile       string `subcmd:"key-file,,comma-separated key files to load into the keystore"`
-	OneShot       bool   `subcmd:"one-shot,true,shut down after issuing a single token"`
-	OpenBrowser   bool   `subcmd:"open-browser,false,open the issuer URL in the default browser"`
-	FixedURLPath  bool   `subcmd:"fixed-url-path,false,use a fixed /auth path instead of a random one"`
-	IssueRedirect bool   `subcmd:"issue-redirect,true,redirect to jwt_issuer.redirect after issuing the cookie"`
+	Address        string `subcmd:"address,127.0.0.1:0,address to listen on for the JWT issuer"`
+	PrivateKeyFile string `subcmd:"private-key,,file containing the private signing key (defaults to keys in config)"`
+	OneShot        bool   `subcmd:"one-shot,true,shut down after issuing a single token"`
+	OpenBrowser    bool   `subcmd:"open-browser,true,open the issuer URL in the default browser"`
+	FixedURLPath   bool   `subcmd:"fixed-url-path,false,use a fixed /auth path instead of a random one"`
+	IssueRedirect  bool   `subcmd:"issue-redirect,true,redirect to jwt_issuer.redirect after issuing the cookie"`
+	cli.TLSCertFlags
 }
 ```
-IssueFlags are the flags for `idu jwt issue`.
+IssueFlags are the flags for `idu jwt issue`. JWT claims, cookie settings,
+and signing key spec are read from jwt_issuer in the configuration file.
 
 
 

@@ -27,6 +27,7 @@ import (
 	"cloudeng.io/cmdutil/cmdyaml"
 	"cloudeng.io/cmdutil/structdoc"
 	"cloudeng.io/file/diskusage"
+	"cloudeng.io/webapp"
 	"gopkg.in/yaml.v3"
 )
 
@@ -370,9 +371,9 @@ type T struct {
 	ConfigFiles Files                 `yaml:"filesystem_config_files,omitempty" doc:"other configuration files to search for and merge"`
 	Filesystems Filesystems           `yaml:"filesystems" doc:"the filesystem configurations to be analyzed, see Filesystem entries below"`
 	Logging     cmdutil.LoggingConfig `yaml:"logging,omitempty" doc:"logging configuration, it may be overridden by the --log-* command line flags"`
-	WebUI       WebUIConfig           `yaml:"webui,omitempty" doc:"web UI server configuration"`
-	JWTIssuer   JWTIssuerConfig       `yaml:"jwt_issuer,omitempty" doc:"JWT issuer configuration used by jwt issue"`
-	Keys        []string              `yaml:"keys,omitempty" doc:"paths to key files (keys.Info JSON/YAML or keystore files) loaded into the in-memory keystore"`
+	WebUI       WebUIConfig           `yaml:"web_ui,omitempty" doc:"web UI server configuration"`
+	JWTIssuer   *JWTIssuerConfig      `yaml:"jwt_issuer,omitempty" doc:"JWT issuer configuration used by jwt create and jwt issue"`
+	Keys        []string              `yaml:"keys,omitempty" doc:"key files (keys.Info JSON/YAML or keystore files) or inline keys.Info documents loaded into the in-memory keystore"`
 }
 
 // UnmarshalYAML implements yaml.Unmarshaler so that YAML documents can be
@@ -468,6 +469,10 @@ var (
 
 // SetDefaults populates default values for any unset fields in t.
 func (t *T) SetDefaults() {
+	setTLSCertDefaults(&t.WebUI.TLSCerts)
+	if t.JWTIssuer != nil {
+		setTLSCertDefaults(&t.JWTIssuer.TLSCerts)
+	}
 	for _, f := range t.Filesystems {
 		f.setDefaults()
 		p := f.Config()
@@ -493,6 +498,16 @@ func (t *T) SetDefaults() {
 		if len(p.Layout.Calculator) == 0 {
 			p.Layout.Calculator = defaultLayout
 		}
+	}
+}
+
+func setTLSCertDefaults(c *TLSCertConfig) {
+	c.SelfSignedCache = os.ExpandEnv(c.SelfSignedCache)
+	if c.Enabled() && c.TLSPolicy == "" {
+		c.TLSPolicy = webapp.TLSPolicyStrict
+	}
+	if (c.SelfSigned || c.SelfSignedCache != "") && c.SelfSignedAlgorithm == "" {
+		c.SelfSignedAlgorithm = webapp.SelfSignedKeyMLDSA65
 	}
 }
 

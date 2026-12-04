@@ -20,10 +20,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// LoadKeyFiles reads each non-empty path (supporting comma-separated entries)
-// into the InMemoryKeyStore in ctx. Each file may contain either a single
-// keys.Info (JSON or YAML, as written by `idu jwt create`) or a keystore
-// document (YAML or JSON).
+// LoadKeyFiles reads each non-empty entry into the InMemoryKeyStore in ctx.
+// Each entry may be an inline keys.Info/keystore JSON or YAML document, or a
+// comma-separated list of paths to files containing a single keys.Info
+// (JSON or YAML, as written by `idu jwt create`) or a keystore document
+// (YAML or JSON).
 func LoadKeyFiles(ctx context.Context, paths ...string) error {
 	ks, ok := keys.KeyStoreFromContext(ctx)
 	if !ok || ks == nil {
@@ -31,6 +32,12 @@ func LoadKeyFiles(ctx context.Context, paths ...string) error {
 	}
 	lfs := localfs.New()
 	for _, raw := range paths {
+		if looksLikeInlineKey(raw) {
+			if err := parseKeyFile(ks, "config", []byte(raw)); err != nil {
+				return err
+			}
+			continue
+		}
 		for p := range strings.SplitSeq(raw, ",") {
 			p = strings.TrimSpace(p)
 			if p == "" {
@@ -42,6 +49,11 @@ func LoadKeyFiles(ctx context.Context, paths ...string) error {
 		}
 	}
 	return nil
+}
+
+func looksLikeInlineKey(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") || strings.Contains(trimmed, "\n")
 }
 
 func loadSingleKeyFile(ctx context.Context, ks *keys.InMemoryKeyStore, lfs file.ReadFileFS, path string) error {

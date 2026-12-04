@@ -31,12 +31,12 @@ import (
 
 // Flags are the flags for `idu webui`.
 type Flags struct {
-	Address     string        `subcmd:"address,,listen address overriding webui.listen_address (default 127.0.0.1:8080)"`
+	Address     string        `subcmd:"address,,listen address overriding web_ui.listen_address (default 127.0.0.1:8080)"`
 	VerifyJWT   bool          `subcmd:"verify-jwt,true,require a valid JWT cookie on all requests"`
-	KeyFile     string        `subcmd:"key-file,,comma-separated key files to load into the keystore"`
 	OpenTimeout time.Duration `subcmd:"open-timeout,5s,how long a request waits for a locked database"`
 	ReloadDir   string        `subcmd:"reload-dir,,directory to reload frontend assets from during development"`
 	OpenBrowser bool          `subcmd:"open-browser,true,open the web UI in the default browser"`
+	cli.TLSCertFlags
 }
 
 // Commands implements the `idu webui` command.
@@ -53,11 +53,6 @@ func New(env *cli.Env) *Commands {
 // Serve runs the web UI HTTP server until ctx is canceled.
 func (c *Commands) Serve(ctx context.Context, values any, _ []string) error {
 	fl := values.(*Flags)
-	if fl.KeyFile != "" {
-		if err := cli.LoadKeyFiles(ctx, fl.KeyFile); err != nil {
-			return err
-		}
-	}
 
 	cfg := c.env.Config
 	if err := cfg.WebUI.Validate(); err != nil {
@@ -67,6 +62,15 @@ func (c *Commands) Serve(ctx context.Context, values any, _ []string) error {
 	addr := cmp.Or(fl.Address, cfg.WebUI.ListenAddress, "127.0.0.1:8080")
 	if !isLoopbackAddress(addr) {
 		ctxlog.Warn(ctx, "the web UI only accepts requests from loopback addresses", "address", addr)
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	tlsCerts := cli.MergeTLSCertConfig(cfg.WebUI.TLSCerts, fl.TLSCertFlags)
+	tlsCfg, err := cli.NewServerTLSConfig(ctx, tlsCerts, host)
+	if err != nil {
+		return err
 	}
 	// The web UI's exit button cancels ctx, which shuts the server down.
 	ctx, cancel := context.WithCancel(ctx)
@@ -89,7 +93,7 @@ func (c *Commands) Serve(ctx context.Context, values any, _ []string) error {
 	}
 	defer func() { _ = ln.Close() }()
 
-	url := browserURL(ln.Addr())
+	url := browserURL(ln.Addr(), tlsCfg != nil)
 	_, _ = fmt.Fprintf(c.stderr, "idu webui listening on %s\n", url)
 	if fl.OpenBrowser {
 		if err := webapp.OpenLink(url); err != nil {
@@ -99,27 +103,17 @@ func (c *Commands) Serve(ctx context.Context, values any, _ []string) error {
 
 	srv := &http.Server{
 		Handler:           handler,
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return webapp.ServeWithShutdown(ctx, ln, srv, 2*time.Second)
+	return cli.ServeHTTPOrTLS(ctx, ln, srv, 2*time.Second)
 }
 
 // browserURL returns the URL for the web UI listening on addr. An
 // unspecified address, eg. 0.0.0.0 or [::], is replaced with the loopback
 // address since the web UI only accepts requests from loopback clients.
-func browserURL(addr net.Addr) string {
-	host, port, err := net.SplitHostPort(addr.String())
-	if err != nil {
-		return "http://" + addr.String() + "/"
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-		if ip.To4() != nil {
-			host = "127.0.0.1"
-		} else {
-			host = "::1"
-		}
-	}
-	return "http://" + net.JoinHostPort(host, port) + "/"
+func browserURL(addr net.Addr, tlsEnabled bool) string {
+	return cli.LoopbackURL(addr.String(), tlsEnabled)
 }
 
 // isLoopbackAddress reports whether addr's host is a loopback address or
@@ -180,7 +174,7 @@ func (c *Commands) buildHandler(ctx context.Context, cfg iduconfig.T, fl *Flags,
 
 	if fl.VerifyJWT {
 		if cfg.WebUI.JWTVerification == nil {
-			return nil, nil, fmt.Errorf("webui.jwt_verification must be configured when --verify-jwt is enabled")
+			return nil, nil, fmt.Errorf("web_ui.jwt_verifier must be configured when --verify-jwt is enabled")
 		}
 		pubKeys, err := keys.KeyInfosFromContext(ctx, cfg.WebUI.JWTVerification.VerificationKeys...)
 		if err != nil {

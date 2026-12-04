@@ -124,15 +124,15 @@ commands:
         - '[<prefix>]'
 
   - name: webui
-    summary: serve a read-only web UI and REST API for exploring the configured filesystems, secured with a JWT cookie.
+    summary: serve a read-only web UI and REST API for exploring the configured filesystems, secured with a JWT cookie and optional TLS.
 
   - name: jwt
-    summary: manage Ed25519 signing keys and issue JWT authentication cookies for the web UI.
+    summary: manage ML-DSA or Ed25519 signing keys and issue JWT authentication cookies for the web UI using the configuration file.
     commands:
       - name: create
-        summary: create a new Ed25519 key pair (private and public key JSON files).
+        summary: create a new signing key pair using jwt_issuer.jwt_signing_key and jwt_issuer.jwt_algorithm (defaulting to ML-DSA-44 so the signed JWT fits inside the 4096-byte browser cookie limit) and write the private and public key JSON files.
       - name: issue
-        summary: run a local HTTP server that issues a signed JWT authentication cookie.
+        summary: run a local HTTP/HTTPS server that issues a signed JWT authentication cookie using jwt_issuer in the configuration file.
 `
 
 type units int

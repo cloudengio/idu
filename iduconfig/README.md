@@ -1,4 +1,5 @@
 # Package [cloudeng.io/cmd/idu/iduconfig](https://pkg.go.dev/cloudeng.io/cmd/idu/iduconfig?tab=doc)
+[![CircleCI](https://circleci.com/gh/cloudengio/go.gotools.svg?style=svg)](https://circleci.com/gh/cloudengio/go.gotools) [![Go Report Card](https://goreportcard.com/badge/cloudeng.io/cmd/idu/iduconfig)](https://goreportcard.com/report/cloudeng.io/cmd/idu/iduconfig)
 
 ```go
 import cloudeng.io/cmd/idu/iduconfig
@@ -117,6 +118,14 @@ which is to be interpreted as being unbounded, if there is no such key,
 which is the case for the empty prefix and for prefixes that consist solely
 of 0xff bytes.
 
+### Func ValidateSigningAlgorithm
+```go
+func ValidateSigningAlgorithm(algorithm string) error
+```
+ValidateSigningAlgorithm returns an error if algorithm is not empty or
+one of the supported JWT signing algorithms (mldsa44, mldsa65, mldsa87,
+ed25519).
+
 
 
 ## Types
@@ -217,11 +226,14 @@ const (
 ```go
 type JWTIssuerConfig struct {
 	jwtutil.JWTCookieSignerConfig `yaml:",inline"`
-	SigningKey                    keys.KeySpec `yaml:"signing_key" doc:"key spec (user:id or id) of the private signing key"`
-	Redirect                      string       `yaml:"redirect,omitempty" doc:"URL to redirect to after issuing the JWT cookie"`
+	SigningKey                    keys.KeySpec  `yaml:"jwt_signing_key" doc:"key spec (user and key_id) of the private signing key"`
+	Algorithm                     string        `yaml:"jwt_algorithm,omitempty" doc:"signing algorithm for jwt create: mldsa44 (default), mldsa65, mldsa87, or ed25519"`
+	Redirect                      string        `yaml:"redirect,omitempty" doc:"URL to redirect to after issuing the JWT cookie"`
+	TLSCerts                      TLSCertConfig `yaml:"tls_certs,omitempty" doc:"TLS certificate and policy configuration for serving HTTPS"`
 }
 ```
-JWTIssuerConfig configures the JWT cookie issuer used by `idu jwt issue`.
+JWTIssuerConfig configures the JWT cookie issuer used by `idu jwt create`
+and `idu jwt issue`.
 
 ### Methods
 
@@ -235,7 +247,7 @@ IssuerOptions returns the jwtutil.JWTIssuerOption values derived from c.
 func (c *JWTIssuerConfig) UnmarshalYAML(node *yaml.Node) error
 ```
 UnmarshalYAML implements yaml.Unmarshaler, rejecting unknown keys, including
-those of the cookie section.
+those of the cookie and tls_certs sections.
 
 
 ```go
@@ -250,7 +262,7 @@ Validate checks that JWTIssuerConfig is valid.
 ```go
 type JWTValidatorConfig struct {
 	jwtutil.JWTCookieValidatorConfig `yaml:",inline"`
-	VerificationKeys                 []keys.KeySpec `yaml:"verification_keys" doc:"key specs of the public keys used to verify JWTs"`
+	VerificationKeys                 []keys.KeySpec `yaml:"jwt_verification_keys" doc:"key specs of the public keys used to verify JWTs"`
 }
 ```
 JWTValidatorConfig configures JWT cookie verification for the web UI.
@@ -505,9 +517,9 @@ type T struct {
 	ConfigFiles Files                 `yaml:"filesystem_config_files,omitempty" doc:"other configuration files to search for and merge"`
 	Filesystems Filesystems           `yaml:"filesystems" doc:"the filesystem configurations to be analyzed, see Filesystem entries below"`
 	Logging     cmdutil.LoggingConfig `yaml:"logging,omitempty" doc:"logging configuration, it may be overridden by the --log-* command line flags"`
-	WebUI       WebUIConfig           `yaml:"webui,omitempty" doc:"web UI server configuration"`
-	JWTIssuer   JWTIssuerConfig       `yaml:"jwt_issuer,omitempty" doc:"JWT issuer configuration used by jwt issue"`
-	Keys        []string              `yaml:"keys,omitempty" doc:"paths to key files (keys.Info JSON/YAML or keystore files) loaded into the in-memory keystore"`
+	WebUI       WebUIConfig           `yaml:"web_ui,omitempty" doc:"web UI server configuration"`
+	JWTIssuer   *JWTIssuerConfig      `yaml:"jwt_issuer,omitempty" doc:"JWT issuer configuration used by jwt create and jwt issue"`
+	Keys        []string              `yaml:"keys,omitempty" doc:"key files (keys.Info JSON/YAML or keystore files) or inline keys.Info documents loaded into the in-memory keystore"`
 }
 ```
 
@@ -613,12 +625,37 @@ the disk usage calculator for each prefix.
 
 
 
+### Type TLSCertConfig
+```go
+type TLSCertConfig struct {
+	webapp.TLSCertConfig `yaml:",inline"`
+	SelfSigned           bool                          `yaml:"self_signed,omitempty" doc:"generate a self-signed certificate in memory on each run (or cache it in self_signed_cache if set)"`
+	SelfSignedCache      string                        `yaml:"self_signed_cache,omitempty" doc:"file path to cache the self-signed certificate and private key PEM across runs"`
+	SelfSignedAlgorithm  webapp.SelfSignedKeyAlgorithm `yaml:"self_signed_algorithm,omitempty" doc:"key algorithm for self-signed TLS certificates (ecdsa-p256, ecdsa-p384, ed25519, rsa-2048, rsa-4096, mldsa44, mldsa65 (default), mldsa87); independent of tls_policy"`
+}
+```
+TLSCertConfig configures TLS certificates and policy for an HTTP server.
+When TLS is enabled and tls_policy is omitted, idu defaults tls_policy to
+strict.
+
+### Methods
+
+```go
+func (c TLSCertConfig) Enabled() bool
+```
+Enabled reports whether TLS is configured via cert_file/key_file,
+self_signed, or self_signed_cache.
+
+
+
+
 ### Type WebUIConfig
 ```go
 type WebUIConfig struct {
 	ListenAddress   string              `yaml:"listen_address,omitempty" doc:"address to listen on for the web UI, e.g. 127.0.0.1:8080"`
 	Reload          webassets.Config    `yaml:"reload,omitempty" doc:"development asset reload configuration"`
-	JWTVerification *JWTValidatorConfig `yaml:"jwt_verification,omitempty" doc:"JWT cookie verification configuration"`
+	JWTVerification *JWTValidatorConfig `yaml:"jwt_verifier,omitempty" doc:"JWT cookie verification configuration"`
+	TLSCerts        TLSCertConfig       `yaml:"tls_certs,omitempty" doc:"TLS certificate and policy configuration for serving HTTPS"`
 }
 ```
 WebUIConfig configures the web UI HTTP server.
@@ -629,8 +666,8 @@ WebUIConfig configures the web UI HTTP server.
 func (c *WebUIConfig) UnmarshalYAML(node *yaml.Node) error
 ```
 UnmarshalYAML implements yaml.Unmarshaler, rejecting unknown keys, including
-those of the reload section; the keys of jwt_verification are checked by
-JWTValidatorConfig.UnmarshalYAML.
+those of the reload and tls_certs sections; the keys of jwt_verifier are
+checked by JWTValidatorConfig.UnmarshalYAML.
 
 
 ```go
