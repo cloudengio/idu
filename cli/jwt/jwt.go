@@ -6,18 +6,26 @@
 package jwt
 
 import (
+	"cmp"
 	"context"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/user"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"cloudeng.io/cmd/idu/iduconfig"
 	"cloudeng.io/cmd/idu/internal/cli"
 	"cloudeng.io/cmdutil/keys"
 	"cloudeng.io/cmdutil/keys/keyscmd"
@@ -27,57 +35,69 @@ import (
 	"cloudeng.io/webapp/websec"
 )
 
-// CreateFlags are the flags for `idu jwt create`.
+// CreateFlags are the flags for `idu jwt create`. Key identity and algorithm
+// are read from jwt_issuer in the configuration file.
 type CreateFlags struct {
-	User           string `subcmd:"user,,user associated with the signing key"`
-	ID             string `subcmd:"id,,key identifier"`
 	PrivateKeyFile string `subcmd:"private-key,,file to write the private signing key JSON to"`
 	PublicKeyFile  string `subcmd:"public-key,,file to write the public verification key JSON to"`
+	Update         bool   `subcmd:"update,false,overwrite existing private and public key files"`
 }
 
-// IssueFlags are the flags for `idu jwt issue`.
+// IssueFlags are the flags for `idu jwt issue`. JWT claims, cookie settings,
+// and signing key spec are read from jwt_issuer in the configuration file.
 type IssueFlags struct {
-	Address       string `subcmd:"address,127.0.0.1:0,address to listen on for the JWT issuer"`
-	Subject       string `subcmd:"subject,,JWT subject claim (defaults to current OS user)"`
-	SigningKey    string `subcmd:"signing-key,,key spec (user:id or id) overriding jwt_issuer.signing_key"`
-	KeyFile       string `subcmd:"key-file,,comma-separated key files to load into the keystore"`
-	OneShot       bool   `subcmd:"one-shot,true,shut down after issuing a single token"`
-	OpenBrowser   bool   `subcmd:"open-browser,false,open the issuer URL in the default browser"`
-	FixedURLPath  bool   `subcmd:"fixed-url-path,false,use a fixed /auth path instead of a random one"`
-	IssueRedirect bool   `subcmd:"issue-redirect,true,redirect to jwt_issuer.redirect after issuing the cookie"`
+	Address        string `subcmd:"address,127.0.0.1:0,address to listen on for the JWT issuer"`
+	PrivateKeyFile string `subcmd:"private-key,,file containing the private signing key (defaults to keys in config)"`
+	OneShot        bool   `subcmd:"one-shot,true,shut down after issuing a single token"`
+	OpenBrowser    bool   `subcmd:"open-browser,true,open the issuer URL in the default browser"`
+	FixedURLPath   bool   `subcmd:"fixed-url-path,false,use a fixed /auth path instead of a random one"`
+	IssueRedirect  bool   `subcmd:"issue-redirect,true,redirect to jwt_issuer.redirect after issuing the cookie"`
+	cli.TLSCertFlags
 }
 
 // Commands implements the `idu jwt` subcommands.
 type Commands struct {
 	env    *cli.Env
 	stdout io.Writer
+	stderr io.Writer
 }
 
 // New returns Commands for env.
 func New(env *cli.Env) *Commands {
-	return &Commands{env: env, stdout: os.Stdout}
+	return &Commands{env: env, stdout: os.Stdout, stderr: os.Stderr}
 }
 
-// Create generates a new Ed25519 key pair and writes the private and public
-// key files in cloudeng.io/cmdutil/keys.Info JSON format.
+// Create generates a new signing key pair using jwt_issuer.jwt_signing_key
+// and jwt_issuer.jwt_algorithm (defaulting to ML-DSA-44 so the signed JWT
+// fits inside the 4096-byte browser cookie limit) from the configuration file
+// and writes the private and public key files in cloudeng.io/cmdutil/keys.Info
+// JSON format.
 func (c *Commands) Create(ctx context.Context, values any, _ []string) error {
 	fl := values.(*CreateFlags)
-	if fl.User == "" {
-		return fmt.Errorf("--user is required")
-	}
-	if fl.ID == "" {
-		return fmt.Errorf("--id is required")
-	}
 	if fl.PrivateKeyFile == "" {
 		return fmt.Errorf("--private-key is required")
 	}
 	if fl.PublicKeyFile == "" {
 		return fmt.Errorf("--public-key is required")
 	}
+	cfg := c.env.Config.JWTIssuer
+	if cfg == nil {
+		return fmt.Errorf("jwt_issuer is not configured")
+	}
+	if cfg.SigningKey.User == "" || cfg.SigningKey.ID == "" {
+		return fmt.Errorf("jwt_issuer.jwt_signing_key user and key_id are required in the configuration")
+	}
+	if !fl.Update {
+		for _, p := range []string{fl.PrivateKeyFile, fl.PublicKeyFile} {
+			if err := checkNewFile(p); err != nil {
+				return err
+			}
+		}
+	}
 
-	privKey, err := jwtutil.NewED25519KeyInfo(fl.User, fl.ID)
+	privKey, err := newSigningKeyInfo(cfg.SigningKey.User, cfg.SigningKey.ID, cfg.Algorithm)
 	if err != nil {
-		return fmt.Errorf("failed to create Ed25519 key: %w", err)
+		return err
 	}
 	if err := keyscmd.SafeWriteKeyInfoJSON(ctx, privKey, fl.PrivateKeyFile, 0o600); err != nil {
 		return fmt.Errorf("failed to write private key %q: %w", fl.PrivateKeyFile, err)
@@ -89,40 +109,50 @@ func (c *Commands) Create(ctx context.Context, values any, _ []string) error {
 	return nil
 }
 
+func checkNewFile(path string) error {
+	if keyscmd.IsStdoutStdin(path) {
+		return nil
+	}
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%q already exists, use --update to overwrite it", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to check %q: %w", path, err)
+	}
+	return nil
+}
+
+func newSigningKeyInfo(user, id, algorithm string) (keys.Info, error) {
+	switch strings.ToLower(strings.TrimSpace(algorithm)) {
+	case "", "mldsa44", "ml-dsa-44":
+		return jwtutil.NewMLDSAKeyInfo(user, id, mldsa.MLDSA44())
+	case "mldsa65", "ml-dsa-65":
+		return jwtutil.NewMLDSAKeyInfo(user, id, mldsa.MLDSA65())
+	case "mldsa87", "ml-dsa-87":
+		return jwtutil.NewMLDSAKeyInfo(user, id, mldsa.MLDSA87())
+	case "ed25519", "eddsa":
+		return jwtutil.NewED25519KeyInfo(user, id)
+	default:
+		return keys.Info{}, fmt.Errorf("unsupported signing algorithm %q: must be one of mldsa44, mldsa65, mldsa87, or ed25519", algorithm)
+	}
+}
+
 // Issue runs an HTTP server that issues a signed JWT authentication cookie
 // at an ephemeral (or fixed) URL path.
 func (c *Commands) Issue(ctx context.Context, values any, _ []string) error {
 	fl := values.(*IssueFlags)
-	if fl.KeyFile != "" {
-		if err := cli.LoadKeyFiles(ctx, fl.KeyFile); err != nil {
+	if fl.PrivateKeyFile != "" {
+		if err := cli.LoadKeyFiles(ctx, fl.PrivateKeyFile); err != nil {
 			return err
 		}
 	}
 	cfg := c.env.Config.JWTIssuer
-	if fl.SigningKey != "" {
-		cfg.SigningKey = keys.ParseKeySpecValue(fl.SigningKey)
+	if cfg == nil {
+		return fmt.Errorf("jwt_issuer is not configured")
 	}
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-
-	subject, err := resolveSubject(fl.Subject)
+	setup, err := newIssuerSetup(ctx, *cfg, c.env.Config.WebUI, fl)
 	if err != nil {
 		return err
 	}
-
-	signer, err := jwtutil.SignerForKey(ctx, cfg.SigningKey)
-	if err != nil {
-		return fmt.Errorf("failed to load signing key %v: %w", cfg.SigningKey, err)
-	}
-
-	opts := cfg.IssuerOptions(fl.IssueRedirect)
-	opts = append(opts, jwtutil.WithSubject(subject), jwtutil.WithLogger(ctxlog.Logger(ctx)))
-	issuerHandler, err := jwtutil.NewJWTIssuer(signer, opts...)
-	if err != nil {
-		return fmt.Errorf("failed to create JWT issuer: %w", err)
-	}
-
 	urlPath, err := issuerPath(fl.FixedURLPath)
 	if err != nil {
 		return err
@@ -139,14 +169,19 @@ func (c *Commands) Issue(ctx context.Context, values any, _ []string) error {
 
 	mux := http.NewServeMux()
 	if fl.OneShot {
-		mux.Handle(urlPath, oneShotHandler(issuerHandler, cancel))
+		mux.Handle(urlPath, oneShotHandler(setup.handler, cancel))
 	} else {
-		mux.Handle(urlPath, issuerHandler)
+		mux.Handle(urlPath, setup.handler)
 	}
 
 	host, _, err := net.SplitHostPort(ln.Addr().String())
 	if err != nil {
 		return fmt.Errorf("failed to determine the host of %v: %w", ln.Addr(), err)
+	}
+	tlsCerts := cli.MergeTLSCertConfig(cfg.TLSCerts, fl.TLSCertFlags)
+	tlsCfg, err := cli.NewServerTLSConfig(ctx, tlsCerts, host)
+	if err != nil {
+		return err
 	}
 	// The issuer hands out signed tokens and so is protected in the same
 	// way as the web UI: only loopback clients and expected Host headers
@@ -155,30 +190,142 @@ func (c *Commands) Issue(ctx context.Context, values any, _ []string) error {
 		Handler: websec.NewLocalHost(mux,
 			websec.WithLogger(ctxlog.Logger(ctx)),
 			websec.WithAllowedHosts("127.0.0.1", "localhost", "::1", host)),
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	// Disable HTTP keep-alives so one-shot shutdown does not wait on idle
 	// client connections (including rejected probes or browser sockets).
 	srv.SetKeepAlivesEnabled(false)
 
-	url := fmt.Sprintf("http://%s%s", ln.Addr().String(), urlPath)
-	_, _ = fmt.Fprintf(c.stdout, "%s\n", url)
+	issuerURL := formatIssuerURL(ln.Addr(), tlsCfg != nil, urlPath, cfg.Domain, setup.redirectURL)
+	c.warnCookieCompatibility(ctx, *cfg, tlsCfg != nil, issuerURL, setup)
+
+	_, _ = fmt.Fprintf(c.stdout, "%s\n", issuerURL)
 	if fl.OpenBrowser {
-		if err := webapp.OpenLink(url); err != nil {
-			ctxlog.Warn(ctx, "failed to open browser", "url", url, "error", err)
+		if err := webapp.OpenLink(issuerURL); err != nil {
+			ctxlog.Warn(ctx, "failed to open browser", "url", issuerURL, "error", err)
 		}
 	}
 
-	return webapp.ServeWithShutdown(serveCtx, ln, srv, 2*time.Second)
+	return cli.ServeHTTPOrTLS(serveCtx, ln, srv, 2*time.Second)
 }
 
-func resolveSubject(explicit string) (string, error) {
-	if explicit != "" {
-		return explicit, nil
+type issuerSetup struct {
+	handler     http.Handler
+	signer      jwtutil.Signer
+	opts        []jwtutil.JWTIssuerOption
+	redirectURL string
+}
+
+func newIssuerSetup(ctx context.Context, cfg iduconfig.JWTIssuerConfig, webCfg iduconfig.WebUIConfig, fl *IssueFlags) (issuerSetup, error) {
+	if err := cfg.Validate(); err != nil {
+		return issuerSetup{}, err
+	}
+	subject, err := resolveSubject(cfg)
+	if err != nil {
+		return issuerSetup{}, err
+	}
+	signer, err := jwtutil.SignerForKey(ctx, cfg.SigningKey)
+	if err != nil {
+		return issuerSetup{}, fmt.Errorf("failed to load signing key %v: %w", cfg.SigningKey, err)
+	}
+	opts := cfg.IssuerOptions(false)
+	var redirectURL string
+	if fl.IssueRedirect {
+		redirectURL = resolveRedirectURL(cfg, webCfg)
+		if redirectURL != "" {
+			opts = append(opts, jwtutil.WithRedirect(redirectURL))
+		}
+	}
+	opts = append(opts, jwtutil.WithSubject(subject), jwtutil.WithLogger(ctxlog.Logger(ctx)))
+	issuerHandler, err := jwtutil.NewJWTIssuer(signer, opts...)
+	if err != nil {
+		return issuerSetup{}, fmt.Errorf("failed to create JWT issuer: %w", err)
+	}
+	return issuerSetup{
+		handler:     issuerHandler,
+		signer:      signer,
+		opts:        opts,
+		redirectURL: redirectURL,
+	}, nil
+}
+
+func resolveRedirectURL(cfg iduconfig.JWTIssuerConfig, webCfg iduconfig.WebUIConfig) string {
+	if cfg.Redirect != "" {
+		return cfg.Redirect
+	}
+	listenAddr := cmp.Or(webCfg.ListenAddress, "127.0.0.1:8080")
+	return cli.LoopbackURL(listenAddr, webCfg.TLSCerts.Enabled())
+}
+
+func formatIssuerURL(addr net.Addr, tlsEnabled bool, urlPath, cookieDomain, redirectURL string) string {
+	base := strings.TrimSuffix(cli.LoopbackURL(addr.String(), tlsEnabled), "/")
+	if cookieDomain == "" && redirectURL != "" {
+		if ru, err := url.Parse(redirectURL); err == nil && strings.EqualFold(ru.Hostname(), "localhost") {
+			if bu, err := url.Parse(base); err == nil {
+				if ip := net.ParseIP(bu.Hostname()); ip != nil && ip.IsLoopback() {
+					base = bu.Scheme + "://" + net.JoinHostPort("localhost", bu.Port())
+				}
+			}
+		}
+	}
+	return base + urlPath
+}
+
+const maxBrowserCookieBytes = 4096
+
+type headerRecorder struct {
+	header http.Header
+}
+
+func (r *headerRecorder) Header() http.Header         { return r.header }
+func (r *headerRecorder) Write(p []byte) (int, error) { return len(p), nil }
+func (r *headerRecorder) WriteHeader(int)             {}
+
+func (c *Commands) warnCookieCompatibility(ctx context.Context, cfg iduconfig.JWTIssuerConfig, tlsEnabled bool, issuerURL string, setup issuerSetup) {
+	warn := func(msg string, args ...any) {
+		ctxlog.Warn(ctx, msg, args...)
+		if c.stderr != nil {
+			_, _ = fmt.Fprintf(c.stderr, "warning: %s\n", msg)
+		}
+	}
+	probeOpts := append(slices.Clone(setup.opts), jwtutil.WithLogger(slog.New(slog.DiscardHandler)))
+	if probeHandler, err := jwtutil.NewJWTIssuer(setup.signer, probeOpts...); err == nil {
+		if req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil); err == nil {
+			rec := &headerRecorder{header: make(http.Header)}
+			probeHandler.ServeHTTP(rec, req)
+			if cookieHdr := rec.header.Get("Set-Cookie"); len(cookieHdr) > maxBrowserCookieBytes {
+				warn(fmt.Sprintf("Set-Cookie header is %d bytes, exceeding the %d-byte browser cookie limit (browsers will drop it); recreate the key with jwt_algorithm: mldsa44 or ed25519", len(cookieHdr), maxBrowserCookieBytes), "size", len(cookieHdr))
+			}
+		}
+	}
+	if !tlsEnabled && !cfg.Insecure {
+		warn("issuing a Secure cookie over plain http:// (cookie.insecure is false); browsers such as Safari will ignore it unless TLS is enabled or cookie.insecure is true")
+	}
+	if setup.redirectURL != "" {
+		iu, ierr := url.Parse(issuerURL)
+		ru, rerr := url.Parse(setup.redirectURL)
+		if ierr == nil && rerr == nil {
+			if iu.Scheme != ru.Scheme && !cfg.Insecure {
+				warn(fmt.Sprintf("issuer scheme (%s) differs from redirect scheme (%s) while cookie.insecure is false; Secure/SameSite=Strict cookies will not be sent across http/https", iu.Scheme, ru.Scheme))
+			}
+			if cfg.Domain == "" && !strings.EqualFold(iu.Hostname(), ru.Hostname()) {
+				warn(fmt.Sprintf("issuer host (%s) differs from redirect host (%s); host-only cookies will not be sent after redirect", iu.Hostname(), ru.Hostname()))
+			}
+		}
+	}
+}
+
+func resolveSubject(cfg iduconfig.JWTIssuerConfig) (string, error) {
+	if cfg.Subject != "" {
+		return cfg.Subject, nil
+	}
+	if cfg.SigningKey.User != "" {
+		return cfg.SigningKey.User, nil
 	}
 	u, err := user.Current()
 	if err != nil {
-		return "", fmt.Errorf("failed to determine current user (use --subject): %w", err)
+		return "", fmt.Errorf("failed to determine current user (set jwt_issuer.jwt_subject): %w", err)
 	}
 	return u.Username, nil
 }

@@ -38,12 +38,12 @@ Serve runs the web UI HTTP server until ctx is canceled.
 ### Type Flags
 ```go
 type Flags struct {
-	Address     string        `subcmd:"address,,listen address overriding webui.listen_address (default 127.0.0.1:8080)"`
+	Address     string        `subcmd:"address,,listen address overriding web_ui.listen_address (default 127.0.0.1:8080)"`
 	VerifyJWT   bool          `subcmd:"verify-jwt,true,require a valid JWT cookie on all requests"`
-	KeyFile     string        `subcmd:"key-file,,comma-separated key files to load into the keystore"`
 	OpenTimeout time.Duration `subcmd:"open-timeout,5s,how long a request waits for a locked database"`
 	ReloadDir   string        `subcmd:"reload-dir,,directory to reload frontend assets from during development"`
 	OpenBrowser bool          `subcmd:"open-browser,true,open the web UI in the default browser"`
+	cli.TLSCertFlags
 }
 ```
 Flags are the flags for `idu webui`.

@@ -6,8 +6,16 @@ package webui
 
 import (
 	"context"
+	"io"
 	"net/http"
+
+	"cloudeng.io/cmd/idu/internal/cli"
 )
+
+// NewForTest returns Commands writing stderr to w.
+func NewForTest(env *cli.Env, w io.Writer) *Commands {
+	return &Commands{env: env, stderr: w}
+}
 
 // BuildHandlerForTest exposes buildHandler for integration tests.
 func (c *Commands) BuildHandlerForTest(ctx context.Context, fl *Flags, addr string, exit func()) (http.Handler, error) {

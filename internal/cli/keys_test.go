@@ -63,4 +63,18 @@ func TestLoadKeyFiles(t *testing.T) {
 	if err := cli.LoadKeyFiles(context.Background(), infoJSON); err == nil {
 		t.Errorf("expected an error without a key store in the context")
 	}
+
+	// Inline JSON and YAML key entries are loaded without hitting the filesystem.
+	inlineKS := keys.NewInMemoryKeyStore()
+	inlineCtx := keys.ContextWithKeyStore(context.Background(), inlineKS)
+	if err := cli.LoadKeyFiles(inlineCtx,
+		`{"user":"eve","key_id":"k5","token":"t5"}`,
+		"user: frank\nkey_id: k6\ntoken: t6\n",
+	); err != nil {
+		t.Fatalf("inline LoadKeyFiles: %v", err)
+	}
+	wantInline := []keys.KeySpec{{User: "eve", ID: "k5"}, {User: "frank", ID: "k6"}}
+	if got := inlineKS.KeySpecs(); !reflect.DeepEqual(got, wantInline) {
+		t.Errorf("inline keys = %v, want %v", got, wantInline)
+	}
 }

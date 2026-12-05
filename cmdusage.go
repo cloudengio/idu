@@ -27,8 +27,8 @@
 //	          reports - generate and manage reports.
 //	           config - show the configuration, and its documentation.
 //	         database - database management commands.
-//	            webui - serve a read-only web UI and REST API for exploring the configured filesystems, secured with a JWT cookie.
-//	              jwt - manage Ed25519 signing keys and issue JWT authentication cookies for the web UI.
+//	            webui - serve a read-only web UI and REST API for exploring the configured filesystems, secured with a JWT cookie and optional TLS.
+//	              jwt - manage ML-DSA or Ed25519 signing keys and issue JWT authentication cookies for the web UI using the configuration file.
 //
 // global flags: [--config= --fs= --gcpercent=50 --http= --log-file= --log-format=json --log-level=0 --log-source-code=false --log-tempfile= --profile= --units=decimal]
 //
