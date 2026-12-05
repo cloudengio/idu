@@ -3,12 +3,12 @@ module cloudeng.io/cmd/idu
 go 1.27.0
 
 require (
-	cloudeng.io/algo v0.0.0-20261202200107-dcb220c723da
-	cloudeng.io/cmdutil v0.0.0-20261202200107-dcb220c723da
+	cloudeng.io/algo v0.0.0-20261204225918-0d27b4d404c0
+	cloudeng.io/cmdutil v0.0.0-20261204225918-0d27b4d404c0
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
-	cloudeng.io/file v0.0.0-20261202200107-dcb220c723da
-	cloudeng.io/logging v0.0.0-20261202200107-dcb220c723da
-	cloudeng.io/os v0.0.0-20261202200107-dcb220c723da
+	cloudeng.io/file v0.0.0-20261204225918-0d27b4d404c0
+	cloudeng.io/logging v0.0.0-20261204225918-0d27b4d404c0
+	cloudeng.io/os v0.0.0-20261204225918-0d27b4d404c0
 	cloudeng.io/sync v0.0.12-0.20261114222247-b205f2b1f0fa
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
 	cloudeng.io/webapp v0.0.0-20261204010047-128f0b08a0f2
@@ -19,7 +19,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/navidys/tvxwidgets v0.14.0
 	github.com/rivo/tview v0.42.0
-	golang.org/x/exp v0.0.0-20261201173642-769317750722
+	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
 	google.golang.org/protobuf v1.36.12
@@ -27,10 +27,10 @@ require (
 )
 
 require (
-	cloudeng.io/io v0.0.0-20261202200107-dcb220c723da // indirect
-	cloudeng.io/net v0.0.0-20261202200107-dcb220c723da // indirect
-	cloudeng.io/sys v0.0.0-20261202200107-dcb220c723da // indirect
-	cloudeng.io/types v0.0.0-20261202200107-dcb220c723da // indirect
+	cloudeng.io/io v0.0.0-20261204225918-0d27b4d404c0 // indirect
+	cloudeng.io/net v0.0.0-20261204225918-0d27b4d404c0 // indirect
+	cloudeng.io/sys v0.0.0-20261204225918-0d27b4d404c0 // indirect
+	cloudeng.io/types v0.0.0-20261204225918-0d27b4d404c0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/gdamore/encoding v1.0.1 // indirect
