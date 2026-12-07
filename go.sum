@@ -64,6 +64,8 @@ cloudeng.io/webapp v0.0.0-20261203193228-9981e21e0498 h1:uc+l1gc2m+2/JmEgYbPAgab
 cloudeng.io/webapp v0.0.0-20261203193228-9981e21e0498/go.mod h1:qyDR6wFeGp147zIF6Dynw2F0DgkK21I5X+pwmY0arlQ=
 cloudeng.io/webapp v0.0.0-20261204010047-128f0b08a0f2 h1:8wvnmbTq3LMQYZJLbRReRqp6M0d66jUagj3OCsYa4Zk=
 cloudeng.io/webapp v0.0.0-20261204010047-128f0b08a0f2/go.mod h1:qyDR6wFeGp147zIF6Dynw2F0DgkK21I5X+pwmY0arlQ=
+cloudeng.io/webapp v0.0.0-20261205222804-0ced41cc6f0c h1:R0aAuDTxqP+7C7pAbVDEKsJHstIBAEyFKTsrTL9bYq0=
+cloudeng.io/webapp v0.0.0-20261205222804-0ced41cc6f0c/go.mod h1:qyDR6wFeGp147zIF6Dynw2F0DgkK21I5X+pwmY0arlQ=
 cloudeng.io/windows v0.0.0-20251203211350-c30caae1cc5e h1:88FLgbskFkcsZSgh3jncYqYBg1J2eLHGzmdp74APrCQ=
 cloudeng.io/windows v0.0.0-20251203211350-c30caae1cc5e/go.mod h1:tUOArMXLISe8OY+lHimWwdHMev5N7MwQGczQgTYZb3Y=
 github.com/Masterminds/semver/v3 v3.4.0 h1:Zog+i5UMtVoCU8oKka5P7i9q9HgrJeGzI9SA1Xbatp0=

@@ -11,7 +11,7 @@ require (
 	cloudeng.io/os v0.0.0-20261204225918-0d27b4d404c0
 	cloudeng.io/sync v0.0.12-0.20261114222247-b205f2b1f0fa
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
-	cloudeng.io/webapp v0.0.0-20261204010047-128f0b08a0f2
+	cloudeng.io/webapp v0.0.0-20261205222804-0ced41cc6f0c
 	cloudeng.io/windows v0.0.0-20251203211350-c30caae1cc5e
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/dgraph-io/ristretto/v2 v2.4.2
