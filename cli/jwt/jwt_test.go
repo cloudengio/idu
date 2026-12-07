@@ -10,6 +10,7 @@ import (
 	"crypto/mldsa"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -234,7 +235,8 @@ func TestJWTIssueTLS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	privInfo, err := jwtutil.NewMLDSAKeyInfo("alice", "k1", mldsa.MLDSA65())
+	// ML-DSA-65 signatures make the cookie too large for browsers.
+	privInfo, err := jwtutil.NewMLDSAKeyInfo("alice", "k1", mldsa.MLDSA44())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,8 +426,8 @@ func TestJWTIssueRedirectAndCookieSize(t *testing.T) {
 	t.Run("default_redirect_and_cookie_size", func(t *testing.T) {
 		testJWTIssueDefaultRedirectAndSize(ctx, t, env, privPath)
 	})
-	t.Run("oversized_mldsa65_warns", func(t *testing.T) {
-		testJWTIssueOversizedCookieWarns(ctx, t, dir)
+	t.Run("oversized_mldsa65_fails", func(t *testing.T) {
+		testJWTIssueOversizedCookieFails(ctx, t, dir)
 	})
 	t.Run("config_self_signed_tls_redirect", func(t *testing.T) {
 		testJWTIssueConfigSelfSignedTLS(ctx, t, privPath)
@@ -565,7 +567,7 @@ func testJWTIssueDefaultRedirectAndSize(ctx context.Context, t *testing.T, env *
 	}
 }
 
-func testJWTIssueOversizedCookieWarns(ctx context.Context, t *testing.T, dir string) {
+func testJWTIssueOversizedCookieFails(ctx context.Context, t *testing.T, dir string) {
 	t.Helper()
 	mldsa65Env := newTestJWTEnv(t, "mldsa65")
 	mldsa65Priv := filepath.Join(dir, "priv65.json")
@@ -577,41 +579,21 @@ func testJWTIssueOversizedCookieWarns(ctx context.Context, t *testing.T, dir str
 		t.Fatal(err)
 	}
 
+	// The cookie is too large for browsers, so no token could ever be
+	// issued and Issue fails without serving.
 	var out65, errOut65 syncBuffer
 	mldsa65Cmd := jwt.NewWithStderrForTest(mldsa65Env, &out65, &errOut65)
-	errCh65 := make(chan error, 1)
 	ctx65 := keys.ContextWithKeyStore(ctx, keys.NewInMemoryKeyStore())
-	go func() {
-		errCh65 <- mldsa65Cmd.Issue(ctx65, &jwt.IssueFlags{
-			Address:        "127.0.0.1:0",
-			PrivateKeyFile: mldsa65Priv,
-			OneShot:        true,
-		}, nil)
-	}()
-
-	u65 := waitForURL(t, &out65, errCh65)
-	noFollow := &http.Client{
-		Transport:     &http.Transport{DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	err := mldsa65Cmd.Issue(ctx65, &jwt.IssueFlags{
+		Address:        "127.0.0.1:0",
+		PrivateKeyFile: mldsa65Priv,
+		OneShot:        true,
+	}, nil)
+	if !errors.Is(err, cookies.ErrCookieTooLarge) || !strings.Contains(err.Error(), "exceeds the 4096-byte browser cookie limit") {
+		t.Fatalf("expected a cookie too large error for mldsa65, got %v", err)
 	}
-	defer noFollow.CloseIdleConnections()
-
-	req65, err := http.NewRequestWithContext(ctx, http.MethodGet, u65, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp65, err := noFollow.Do(req65)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.Copy(io.Discard, resp65.Body)
-	_ = resp65.Body.Close()
-
-	if !strings.Contains(errOut65.String(), "exceeding the 4096-byte browser cookie limit") {
-		t.Fatalf("expected 4096-byte cookie warning for mldsa65, got %q", errOut65.String())
-	}
-	if err := <-errCh65; err != nil {
-		t.Fatalf("Issue returned error: %v", err)
+	if out65.String() != "" {
+		t.Errorf("unexpected issuer URL printed: %q", out65.String())
 	}
 }
 

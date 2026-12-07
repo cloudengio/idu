@@ -13,17 +13,20 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"cloudeng.io/cmd/idu/iduconfig"
 	"cloudeng.io/cmd/idu/internal/cli"
+	"cloudeng.io/file"
 	"cloudeng.io/webapp"
 	"cloudeng.io/webapp/devtest"
 )
@@ -307,5 +310,64 @@ func writeTestSelfSignedCertPEM(t *testing.T, path string, ttl time.Duration, is
 	_ = pem.Encode(&buf, &pem.Block{Type: "PRIVATE KEY", Bytes: privBytes})
 	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// memFS is an in-memory file.ReadWriteFileFS.
+type memFS struct {
+	mu    sync.Mutex
+	files map[string][]byte
+}
+
+func (m *memFS) ReadFile(name string) ([]byte, error) {
+	return m.ReadFileCtx(context.Background(), name)
+}
+
+func (m *memFS) ReadFileCtx(_ context.Context, name string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	data, ok := m.files[name]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return bytes.Clone(data), nil
+}
+
+func (m *memFS) WriteFile(name string, data []byte, perm fs.FileMode) error {
+	return m.WriteFileCtx(context.Background(), name, data, perm)
+}
+
+func (m *memFS) WriteFileCtx(_ context.Context, name string, data []byte, _ fs.FileMode) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.files[name] = bytes.Clone(data)
+	return nil
+}
+
+// TestSelfSignedCacheFromContext verifies that the self-signed certificate
+// is cached in the file.ReadWriteFileFS in the context, if any.
+func TestSelfSignedCacheFromContext(t *testing.T) {
+	store := &memFS{files: map[string][]byte{}}
+	ctx := file.ContextWithReadWriteFileFS(context.Background(), store)
+	cacheFile := filepath.Join(t.TempDir(), "self-signed.pem")
+	cfg := iduconfig.TLSCertConfig{SelfSignedCache: cacheFile}
+
+	first, err := cli.NewServerTLSConfig(ctx, cfg, "127.0.0.1:8443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := store.ReadFileCtx(ctx, cacheFile)
+	if err != nil || !bytes.Contains(cached, []byte("BEGIN CERTIFICATE")) {
+		t.Fatalf("certificate not cached in the context's store: %v", err)
+	}
+	if _, err := os.Stat(cacheFile); !os.IsNotExist(err) {
+		t.Errorf("certificate unexpectedly written to the local filesystem: %v", err)
+	}
+	second, err := cli.NewServerTLSConfig(ctx, cfg, "127.0.0.1:8443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first.Certificates[0].Certificate[0], second.Certificates[0].Certificate[0]) {
+		t.Errorf("expected the cached certificate to be reused")
 	}
 }

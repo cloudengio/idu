@@ -31,6 +31,7 @@ import (
 	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/logging/ctxlog"
 	"cloudeng.io/webapp"
+	"cloudeng.io/webapp/cookies"
 	"cloudeng.io/webapp/webauth/jwtutil"
 	"cloudeng.io/webapp/websec"
 )
@@ -197,6 +198,9 @@ func (c *Commands) Issue(ctx context.Context, values any, _ []string) error {
 	// client connections (including rejected probes or browser sockets).
 	srv.SetKeepAlivesEnabled(false)
 
+	if err := checkCookieSize(ctx, setup); err != nil {
+		return err
+	}
 	issuerURL := formatIssuerURL(ln.Addr(), tlsCfg != nil, urlPath, cfg.Domain, setup.redirectURL)
 	c.warnCookieCompatibility(ctx, *cfg, tlsCfg != nil, issuerURL, setup)
 
@@ -272,8 +276,6 @@ func formatIssuerURL(addr net.Addr, tlsEnabled bool, urlPath, cookieDomain, redi
 	return base + urlPath
 }
 
-const maxBrowserCookieBytes = 4096
-
 type headerRecorder struct {
 	header http.Header
 }
@@ -282,21 +284,63 @@ func (r *headerRecorder) Header() http.Header         { return r.header }
 func (r *headerRecorder) Write(p []byte) (int, error) { return len(p), nil }
 func (r *headerRecorder) WriteHeader(int)             {}
 
+// errorRecorder is a slog.Handler that records the first error logged via
+// an "error" attribute.
+type errorRecorder struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (r *errorRecorder) Enabled(context.Context, slog.Level) bool { return true }
+func (r *errorRecorder) WithAttrs([]slog.Attr) slog.Handler       { return r }
+func (r *errorRecorder) WithGroup(string) slog.Handler            { return r }
+func (r *errorRecorder) Handle(_ context.Context, rec slog.Record) error {
+	rec.Attrs(func(a slog.Attr) bool {
+		if err, ok := a.Value.Any().(error); ok && a.Key == "error" {
+			r.mu.Lock()
+			if r.err == nil {
+				r.err = err
+			}
+			r.mu.Unlock()
+			return false
+		}
+		return true
+	})
+	return nil
+}
+
+func (r *errorRecorder) Err() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
+}
+
+// checkCookieSize issues a token without serving it to find out whether
+// the cookie is too large for browsers, in which case the issuer refuses to
+// issue it and an error is returned since no token could ever be issued.
+func checkCookieSize(ctx context.Context, setup issuerSetup) error {
+	probeErrs := &errorRecorder{}
+	probeOpts := append(slices.Clone(setup.opts), jwtutil.WithLogger(slog.New(probeErrs)))
+	probeHandler, err := jwtutil.NewJWTIssuer(setup.signer, probeOpts...)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	if err != nil {
+		return err
+	}
+	probeHandler.ServeHTTP(&headerRecorder{header: make(http.Header)}, req)
+	if err := probeErrs.Err(); errors.Is(err, cookies.ErrCookieTooLarge) {
+		return fmt.Errorf("the JWT cookie exceeds the %d-byte browser cookie limit and so cannot be issued (%w); recreate the key with jwt_algorithm: mldsa44 or ed25519", cookies.MaxCookieSize, err)
+	}
+	return nil
+}
+
 func (c *Commands) warnCookieCompatibility(ctx context.Context, cfg iduconfig.JWTIssuerConfig, tlsEnabled bool, issuerURL string, setup issuerSetup) {
 	warn := func(msg string, args ...any) {
 		ctxlog.Warn(ctx, msg, args...)
 		if c.stderr != nil {
 			_, _ = fmt.Fprintf(c.stderr, "warning: %s\n", msg)
-		}
-	}
-	probeOpts := append(slices.Clone(setup.opts), jwtutil.WithLogger(slog.New(slog.DiscardHandler)))
-	if probeHandler, err := jwtutil.NewJWTIssuer(setup.signer, probeOpts...); err == nil {
-		if req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil); err == nil {
-			rec := &headerRecorder{header: make(http.Header)}
-			probeHandler.ServeHTTP(rec, req)
-			if cookieHdr := rec.header.Get("Set-Cookie"); len(cookieHdr) > maxBrowserCookieBytes {
-				warn(fmt.Sprintf("Set-Cookie header is %d bytes, exceeding the %d-byte browser cookie limit (browsers will drop it); recreate the key with jwt_algorithm: mldsa44 or ed25519", len(cookieHdr), maxBrowserCookieBytes), "size", len(cookieHdr))
-			}
 		}
 	}
 	if !tlsEnabled && !cfg.Insecure {

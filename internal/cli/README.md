@@ -142,9 +142,12 @@ func NewServerTLSConfig(ctx context.Context, cfg iduconfig.TLSCertConfig, hosts 
 NewServerTLSConfig builds a server *tls.Config from cfg using either
 cert_file/key_file or, when cfg.SelfSigned or cfg.SelfSignedCache is set,
 webapp.TLSConfigUsingSelfSignedCert (defaulting SelfSignedAlgorithm to
-webapp.SelfSignedKeyMLDSA65). If cfg.TLSPolicy is empty, it defaults to
-webapp.TLSPolicyStrict. It installs webapp.LogNonStrictClients and returns
-(nil, nil) when neither cert/key files nor self-signed TLS are configured.
+webapp.SelfSignedKeyMLDSA65). The self-signed certificate is cached,
+when cfg.SelfSignedCache is set, in the file.ReadWriteFileFS stored in ctx
+via file.ContextWithReadWriteFileFS, or in the local filesystem if there
+is none. If cfg.TLSPolicy is empty, it defaults to webapp.TLSPolicyStrict.
+It installs webapp.LogNonStrictClients and returns (nil, nil) when neither
+cert/key files nor self-signed TLS are configured.
 
 ### Func PrefixArg
 ```go
