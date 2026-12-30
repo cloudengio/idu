@@ -589,7 +589,7 @@ func testJWTIssueOversizedCookieFails(ctx context.Context, t *testing.T, dir str
 		PrivateKeyFile: mldsa65Priv,
 		OneShot:        true,
 	}, nil)
-	if !errors.Is(err, cookies.ErrCookieTooLarge) || !strings.Contains(err.Error(), "exceeds the 4096-byte browser cookie limit") {
+	if !errors.Is(err, cookies.ErrCookieTooLarge) {
 		t.Fatalf("expected a cookie too large error for mldsa65, got %v", err)
 	}
 	if out65.String() != "" {

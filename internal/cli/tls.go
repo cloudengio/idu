@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"cloudeng.io/cmd/idu/iduconfig"
+	"cloudeng.io/file"
+	"cloudeng.io/file/localfs"
 	"cloudeng.io/webapp"
 )
 
@@ -55,8 +57,8 @@ func MergeTLSCertConfig(cfg iduconfig.TLSCertConfig, flags TLSCertFlags) iduconf
 // webapp.TLSConfigUsingSelfSignedCert (defaulting SelfSignedAlgorithm to
 // webapp.SelfSignedKeyMLDSA65). The self-signed certificate is cached, when
 // cfg.SelfSignedCache is set, in the file.ReadWriteFileFS stored in ctx via
-// file.ContextWithReadWriteFileFS, or in the local filesystem if there is
-// none. If cfg.TLSPolicy is empty, it defaults to
+// file.ContextWithReadWriteFileFS, or in localfs.New(localfs.WithFileLocking())
+// if there is none. If cfg.TLSPolicy is empty, it defaults to
 // webapp.TLSPolicyStrict. It installs webapp.LogNonStrictClients and returns
 // (nil, nil) when neither cert/key files nor self-signed TLS are configured.
 func NewServerTLSConfig(ctx context.Context, cfg iduconfig.TLSCertConfig, hosts ...string) (*tls.Config, error) {
@@ -81,9 +83,11 @@ func NewServerTLSConfig(ctx context.Context, cfg iduconfig.TLSCertConfig, hosts 
 		}
 	case useSelfSigned:
 		alg := cmp.Or(cfg.SelfSignedAlgorithm, webapp.SelfSignedKeyMLDSA65)
-		// A nil store uses the file.ReadWriteFileFS in ctx, if any, and
-		// otherwise the local filesystem, to cache the certificate.
-		tlsCfg, err = webapp.TLSConfigUsingSelfSignedCert(ctx, nil,
+		store, ok := file.ReadWriteFileFSFromContext(ctx)
+		if !ok || store == nil {
+			store = localfs.New(localfs.WithFileLocking())
+		}
+		tlsCfg, err = webapp.TLSConfigUsingSelfSignedCert(ctx, store,
 			cfg.SelfSignedCache,
 			webapp.WithSelfSignedHosts(hosts...),
 			webapp.WithSelfSignedOrganizations("idu"),
